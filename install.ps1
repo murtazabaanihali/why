@@ -1,8 +1,28 @@
 # Run in Windows PowerShell 5.1 or PowerShell 7. Keep preferences local to this block.
+[CmdletBinding()]
+param([switch]$Source)
+
 & {
     $ErrorActionPreference = 'Stop'
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'Use install.sh on Linux or macOS.'
+    }
+
+    if ($Source) {
+        if ($env:WHY_VERSION -or $env:WHY_INSTALL_DIR) {
+            throw 'WHY_VERSION and WHY_INSTALL_DIR are for prebuilt releases only.'
+        }
+        if (-not (Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue)) {
+            throw 'Install stable Rust and Cargo to build from source.'
+        }
+        Push-Location -LiteralPath $PSScriptRoot
+        try {
+            cargo install --locked --path . --bin why
+            if ($LASTEXITCODE -ne 0) { throw "Cargo install failed (exit $LASTEXITCODE)." }
+        } finally {
+            Pop-Location
+        }
+        return
     }
 
     $releases = 'https://github.com/murtazabaanihali/why/releases'

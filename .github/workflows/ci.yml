@@ -74,21 +74,34 @@ jobs:
       - name: Test Unix installer with a local fixture
         if: runner.os != 'Windows'
         run: |
-          export WHY_INSTALL_DIR="$RUNNER_TEMP/test bin" WHY_VERSION=v0.1.0
+          export WHY_INSTALL_DIR="$RUNNER_TEMP/test bin"
           fixture="$RUNNER_TEMP/fixture"
-          mkdir "$fixture"
+          mkdir -p "$fixture/bin"
           asset="why-$TARGET.tar.gz"
           (cd "$fixture" && echo fixture > why && tar -czf "$asset" why && shasum -a 256 "$asset" > "$asset.sha256")
-          curl() {
-            while [[ $1 != --output ]]; do shift || return 1; done
-            [[ $3 == https://github.com/murtazabaanihali/why/releases/download/v0.1.0/* ]] || return 1
-            cp "$fixture/${3##*/}" "$2"
-          }
-          source ./install.sh
+          # Run the installer in its own shell, including on macOS Bash 3.2.
+          cat > "$fixture/bin/curl" <<'SH'
+          #!/bin/sh
+          set -eu
+          while [ "$1" != --output ]; do shift; done
+          case $3 in
+            "https://github.com/murtazabaanihali/why/releases/$EXPECTED_RELEASE/"*)
+              cp "$RUNNER_TEMP/fixture/${3##*/}" "$2" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod +x "$fixture/bin/curl"
+          export PATH="$fixture/bin:$PATH"
+          export EXPECTED_RELEASE=latest/download
+          bash < ./install.sh
           test -x "$WHY_INSTALL_DIR/why"
-          echo 'invalid' > "$fixture/$asset.sha256"
-          if source ./install.sh; then echo 'Accepted a bad checksum' >&2; exit 1; fi
           cmp "$fixture/why" "$WHY_INSTALL_DIR/why"
+          echo 'replacement' > "$fixture/why"
+          (cd "$fixture" && tar -czf "$asset" why)
+          export WHY_VERSION=v0.1.0 EXPECTED_RELEASE=download/v0.1.0
+          if sh ./install.sh 2> "$fixture/error"; then echo 'Accepted a bad checksum' >&2; exit 1; fi
+          grep -F 'SHA-256 checksum mismatch' "$fixture/error"
+          echo fixture | cmp - "$WHY_INSTALL_DIR/why"
       - name: Test Windows installer with a local fixture
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,12 +116,26 @@ jobs:
             if ($Uri.AbsolutePath -notlike '/murtazabaanihali/why/releases/latest/download/*') { throw $Uri }
             Copy-Item -LiteralPath $Uri.Segments[-1] -Destination $OutFile
           }
-          ./install.ps1
+          Get-Content -Raw -LiteralPath ./install.ps1 | Invoke-Expression
           Set-Content "$asset.sha256" 'invalid' -Encoding ascii
           try { ./install.ps1; throw 'Accepted a bad checksum' }
           catch { if ($_ -notmatch 'checksum mismatch') { throw } }
           $result = Get-Content -LiteralPath (Join-Path $env:WHY_INSTALL_DIR 'why.exe')
           if ($result -cne 'fixture') { throw 'Unexpected installer output' }
+      - name: Smoke-test installation from source
+        if: matrix.runner == 'ubuntu-22.04' || matrix.runner == 'windows-2025'
+        shell: pwsh
+        run: |
+          $env:CARGO_INSTALL_ROOT = Join-Path $env:RUNNER_TEMP 'source install'
+          $env:CARGO_BUILD_TARGET = $env:TARGET
+          if ($IsWindows) {
+            ./install.ps1 -Source
+            & "$env:CARGO_INSTALL_ROOT/bin/why.exe" --version
+          } else {
+            ./install.sh --source
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$env:CARGO_INSTALL_ROOT/bin/why" --version
+          }
       - name: Build and smoke-test release binary
         if: github.ref_type == 'tag'
         run: |

@@ -16,7 +16,9 @@ impl Lab {
         self.0.path()
     }
     fn file(&self, path: &str, contents: &str) -> PathBuf {
-        let p = self.root().join(path);
+        // Build native paths even when the fixture uses '/' on Windows.
+        let mut p = self.root().to_path_buf();
+        p.extend(path.split('/'));
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, contents).unwrap();
         p
