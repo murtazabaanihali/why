@@ -69,7 +69,7 @@ The default install directory is `~/.local/bin` on Unix or `%LOCALAPPDATA%\Progr
 
 ### Manual install
 
-1. From [GitHub Releases](https://github.com/murtazabaanihali/why/releases), download the [archive for your OS and CPU](docs/releasing.md#before-tagging) and its matching `.sha256` file.
+1. From [GitHub Releases](https://github.com/murtazabaanihali/why/releases), download the [archive for your OS and CPU](docs/releasing.md#before-tagging) and `SHA256SUMS.txt`.
 2. [Verify the checksum](docs/releasing.md#verify-downloads-and-installers) before extracting. Checksums detect corruption, not a compromised release.
 3. Extract the archive and move `why` (Windows: `why.exe`) into a directory on PATH. Run `why --version` to verify.
 

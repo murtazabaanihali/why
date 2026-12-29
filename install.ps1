@@ -62,12 +62,15 @@ param([switch]$Source)
     [void][IO.Directory]::CreateDirectory($tmp)
     try {
         $zipPath = Join-Path $tmp $archive
-        foreach ($file in $archive, "$archive.sha256") {
+        foreach ($file in $archive, 'SHA256SUMS.txt') {
             Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile (Join-Path $tmp $file)
         }
         $digest = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $checksum = [IO.File]::ReadAllText("$zipPath.sha256").TrimEnd("`r", "`n")
-        if ($checksum -cne "$digest  $archive") { throw 'SHA-256 checksum mismatch.' }
+        $line = [IO.File]::ReadAllLines((Join-Path $tmp 'SHA256SUMS.txt')) |
+            Where-Object { $_ -cmatch ('\A[0-9a-f]{64}  ' + [regex]::Escape($archive) + '\z') } |
+            Select-Object -First 1
+        if (-not $line) { throw "Missing checksum for $archive in SHA256SUMS.txt." }
+        if ($line -cne "$digest  $archive") { throw 'SHA-256 checksum mismatch.' }
 
         # Extract just the expected member to a fixed path, never a path from the zip.
         Add-Type -AssemblyName System.IO.Compression.FileSystem
