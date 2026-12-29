@@ -9,7 +9,9 @@
     }
 
     if [ "$#" -ne 0 ]; then
-        [ "$#" -eq 1 ] && [ "$1" = --source ] || fail 'usage: ./install.sh [--source]'
+        if [ "$#" -ne 1 ] || [ "$1" != --source ]; then
+            fail 'usage: ./install.sh [--source]'
+        fi
         [ -z "${WHY_VERSION:-}${WHY_INSTALL_DIR:-}" ] ||
             fail 'WHY_VERSION and WHY_INSTALL_DIR are for prebuilt releases only'
         command -v cargo >/dev/null 2>&1 || fail 'install stable Rust and Cargo to build from source'

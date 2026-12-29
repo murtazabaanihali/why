@@ -93,6 +93,15 @@ jobs:
           chmod +x "$fixture/bin/curl"
           export PATH="$fixture/bin:$PATH"
           export EXPECTED_RELEASE=latest/download
+          expect_usage_error() {
+            if sh ./install.sh "$@" 2> "$fixture/error"; then
+              echo 'Accepted invalid installer arguments' >&2
+              exit 1
+            fi
+            grep -Fx 'why: usage: ./install.sh [--source]' "$fixture/error"
+          }
+          expect_usage_error --unknown
+          expect_usage_error --source extra
           bash < ./install.sh
           test -x "$WHY_INSTALL_DIR/why"
           cmp "$fixture/why" "$WHY_INSTALL_DIR/why"
