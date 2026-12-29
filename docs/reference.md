@@ -22,6 +22,16 @@ A directory may permit lookup but not enumeration. Scans mark incomplete directo
 
 Presence markers are limited to `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYENV_VERSION`, `NVM_BIN`, `FNM_MULTISHELL_PATH`, `RUSTUP_TOOLCHAIN`, `JAVA_HOME`, `ASDF_DIR`, `MISE_SHELL`, `VSCODE_PID`, `TERM_PROGRAM`, `GIT_INDEX_FILE`, `CI` and `SSH_TTY`. They indicate a nonempty variable, **not** a verified shell, IDE, virtual environment or hook. For absolute `VIRTUAL_ENV`, `CONDA_PREFIX`, `NVM_BIN` and `JAVA_HOME` values, `why` can also flag selected tools outside the expected activation directory. This is a lexical hint, not a probe of that variable's path. A venv takes priority over Conda for this check. Shims, symlinks and custom layouts can explain a discrepancy.
 
+## Interactive reports
+
+Run `why` in a terminal. Use `1`, `2`, `3` or Tab to switch tabs and `?` for shortcuts.
+
+- **Inspect:** Commands with findings appear first, then common development tools and project requests. If none are present, the list falls back to the full inventory. `a` toggles the full list; `/` searches every command even in the focused list. `p` toggles the PATH trace.
+- **Doctor:** The badge counts distinct commands with findings plus affected PATH entries (an absent search path counts once). One entry can belong to several issue groups. A command with several findings has one heading. The summary covers the interactive inventory, which can include more commands than plain `why doctor`. Press `a` for the full report, including markers, pins and the tool list.
+- **Compare:** The first change opens automatically. `a` and `b` cycle the comparison sides and `x` swaps them. Version changes are path-based hints, not runtime checks.
+
+In Doctor and Compare, use ↑/↓ to select a group and Enter to toggle its details. With details open, moving the selection opens the new group instead. Scroll long details with `J`/`K` or Page Down/Up. No suggested change is applied automatically.
+
 ## Snapshots
 
 | Platform | Default local storage |

@@ -126,14 +126,22 @@ Node, Python, Ruby, Go, Rust, Java and other ecosystems are supported through [i
 
 ## Keyboard
 
+**Inspect** puts commands with findings first, followed by developer tools and project requests. Press `/` to search the full inventory, or `a` to browse it. Press `p` to see the search order behind the selected file.
+
+**Doctor** groups findings by command and PATH issue. Select a row and press `Enter` to see the affected paths and a next step. **Compare** opens the first change automatically; move through the list to see what changed on each side.
+
+![Doctor with a duplicate PATH entry expanded and a suggested next step](assets/health.png)
+
 | Keys | Action |
 | --- | --- |
 | `1` `2` `3` · `Tab` / `Shift+Tab` | Inspect, Doctor, Compare |
 | `/` · `Enter` · `Esc` | Filter, inspect a match or diagnose a missing name, reset |
 | `↑` `↓` or `k` `j` · `g` `G` | Navigate, jump to start/end |
+| `Enter` | Expand or collapse a Doctor or Compare row |
+| `a` | Toggle the full command list in Inspect or the full report in Doctor |
 | `p` · `J` `K` · `PgDn` `PgUp` | Toggle PATH trace, scroll details, page through long reports |
 | `s` · `r` | Save a new private snapshot, refresh live data |
-| `a` `b` · `x` | Cycle the two comparison sides, swap direction |
+| `a` `b` · `x` | In Compare, cycle the left or right side, swap direction |
 | `?` · `q` or `Ctrl+C` | Help, quit |
 
 The TUI requires interactive input and output. On narrow terminals it shows a single detail pane. Use `why --help` for noninteractive options.

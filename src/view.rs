@@ -12,6 +12,8 @@ use std::{
 };
 use unicode_width::UnicodeWidthChar;
 
+pub mod outline;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Mint,
@@ -45,6 +47,32 @@ pub struct Row {
     pub body: String,
     pub heading: bool,
 }
+pub fn wrap_text(mut rest: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let mut parts = vec![];
+    loop {
+        let mut used = 0;
+        let mut space = None;
+        let mut cut = rest.len();
+        for (i, c) in rest.char_indices() {
+            used += c.width().unwrap_or(0);
+            if used > width {
+                cut = space.filter(|&s| s > i / 2).unwrap_or(i);
+                break;
+            }
+            if c == ' ' {
+                space = Some(i);
+            }
+        }
+        parts.push(rest[..cut].to_string());
+        if cut == rest.len() {
+            break;
+        }
+        rest = rest[cut..].trim_start();
+    }
+    parts
+}
+
 #[derive(Default, Debug)]
 pub struct Page(pub Vec<Row>);
 impl Page {
@@ -73,28 +101,7 @@ impl Page {
                 });
             }
             let mut r = row.clone();
-            let mut rest = r.body.as_str();
-            let mut parts = vec![];
-            loop {
-                let mut used = 0;
-                let mut space = None;
-                let mut cut = rest.len();
-                for (i, c) in rest.char_indices() {
-                    used += c.width().unwrap_or(0);
-                    if used > width {
-                        cut = space.filter(|&s| s > i / 2).unwrap_or(i);
-                        break;
-                    }
-                    if c == ' ' {
-                        space = Some(i);
-                    }
-                }
-                parts.push(rest[..cut].to_string());
-                if cut == rest.len() {
-                    break;
-                }
-                rest = rest[cut..].trim_start();
-            }
+            let parts = wrap_text(&r.body, width);
             for part in parts {
                 r.body = part;
                 out.push(r.clone());
@@ -160,11 +167,15 @@ fn hint(h: &Hit) -> String {
     }
     parts.join("  ·  ")
 }
-fn candidate(h: &Hit) -> String {
-    let mut line = compact(&h.path);
-    if let Some(t) = &h.target {
-        line += &format!(" → {}", compact(t));
+fn candidate_path(h: &Hit) -> String {
+    let mut path = compact(&h.path);
+    if let Some(target) = &h.target {
+        path += &format!(" → {}", compact(target));
     }
+    path
+}
+fn candidate(h: &Hit) -> String {
+    let mut line = candidate_path(h);
     let meta = hint(h);
     if !meta.is_empty() {
         line += &format!("  ·  {meta}");
@@ -275,7 +286,7 @@ pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
         } else {
             format!("{name} → {path}")
         };
-        p.section(Mint, "SELECTED", selected);
+        p.section(Mint, if tui { "Selected" } else { "SELECTED" }, selected);
         if let Some(t) = &h.target {
             p.row(Iris, "resolves to", compact(t));
         }
@@ -284,9 +295,17 @@ pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
                 .manager
                 .as_deref()
                 .map_or(String::new(), |m| format!(" · {m}"));
-            p.row(Iris, "version", format!("{v}{source} (inferred from path)"));
+            p.row(
+                Iris,
+                if tui { "Version" } else { "version" },
+                format!("{v}{source} (inferred from path)"),
+            );
         } else if let Some(manager) = &h.manager {
-            p.row(Iris, "source", format!("{manager} (inferred from path)"));
+            p.row(
+                Iris,
+                if tui { "Source" } else { "source" },
+                format!("{manager} (inferred from path)"),
+            );
         }
         if h.version.is_none() && r.pins_for(name).next().is_some() {
             p.row(
@@ -295,8 +314,12 @@ pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
                 "Unknown from the path. A shim may choose the runtime later.",
             );
         }
-        p.row(Muted, "why", priority(h, res));
-        if !all {
+        if tui {
+            p.section(Iris, "Why", priority(h, res));
+        } else {
+            p.row(Muted, "why", priority(h, res));
+        }
+        if !all && !tui {
             alternatives(&mut p, res);
         }
     } else {
@@ -345,6 +368,15 @@ pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
             format!("{} requests {} · {status}", pin.source, pin.wanted),
         );
     }
+    if tui && !all {
+        for h in res.candidates.iter().filter(|h| h.state == State::Shadowed) {
+            let mut path = candidate_path(h);
+            if let Some(version) = &h.version {
+                path += &format!(" · {version} inferred");
+            }
+            p.row(Gold, "Alternative", path);
+        }
+    }
     if all && !res.candidates.is_empty() {
         search(&mut p, res);
     }
@@ -361,7 +393,11 @@ pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
             let (tone, label) = finding_label(f);
             p.section(tone, label, &f.explanation);
         }
-        p.row(Mint, "next", advice(r, f, all));
+        if tui {
+            p.section(Mint, "Next step", advice(r, f, all));
+        } else {
+            p.row(Mint, "next", advice(r, f, all));
+        }
     }
     if all && !scan::explicit(name) {
         p.section(
@@ -410,19 +446,23 @@ fn advice(r: &Report, f: &Finding<'_>, all: bool) -> String {
     }
 }
 
+fn issue_labels(issue: &Issue) -> (&'static str, &'static str) {
+    match issue {
+        Issue::Duplicate(_) => ("duplicate entry", "duplicate entries"),
+        Issue::Missing => ("missing directory", "missing directories"),
+        Issue::Empty => ("empty entry", "empty entries"),
+        Issue::Relative => ("relative entry", "relative entries"),
+        Issue::NotDirectory => ("non-directory entry", "non-directory entries"),
+        Issue::Inaccessible => ("inaccessible directory", "inaccessible directories"),
+        Issue::WorldWritable => ("world-writable directory", "world-writable directories"),
+        Issue::Unreadable => ("incomplete scan", "incomplete scans"),
+    }
+}
+
 fn path_summary(p: &mut Page, r: &Report) {
     let mut counts = BTreeMap::new();
     for issue in r.path.iter().flat_map(|d| &d.issues) {
-        let labels = match issue {
-            Issue::Duplicate(_) => ("duplicate entry", "duplicate entries"),
-            Issue::Missing => ("missing directory", "missing directories"),
-            Issue::Empty => ("empty entry", "empty entries"),
-            Issue::Relative => ("relative entry", "relative entries"),
-            Issue::NotDirectory => ("non-directory entry", "non-directory entries"),
-            Issue::Inaccessible => ("inaccessible directory", "inaccessible directories"),
-            Issue::WorldWritable => ("world-writable directory", "world-writable directories"),
-            Issue::Unreadable => ("incomplete scan", "incomplete scans"),
-        };
+        let labels = issue_labels(issue);
         *counts.entry(labels).or_default() += 1;
     }
     for ((one, many), n) in counts {
@@ -560,6 +600,95 @@ pub fn doctor(r: &Report, fs: &[Finding<'_>], all: bool) -> Page {
     }
     p
 }
+fn command_change(p: &mut Page, c: &crate::compare::Change, tui: bool) {
+    let mut versions_shown = false;
+    if tui
+        && let Some(before) = c.before.winner().and_then(|h| h.version.as_ref())
+        && let Some(after) = c.after.winner().and_then(|h| h.version.as_ref())
+        && before != after
+    {
+        p.row(
+            Iris,
+            "Version",
+            format!("{before} → {after} (inferred from paths)"),
+        );
+        versions_shown = true;
+    }
+    for (label, tone, res) in [("− before", Coral, &c.before), ("+ after", Mint, &c.after)] {
+        let value = match res.winner() {
+            Some(h) if versions_shown => {
+                let mut path = candidate_path(h);
+                if let Some(manager) = &h.manager {
+                    path += &format!(" · {manager}");
+                }
+                path
+            }
+            winner => result(winner),
+        };
+        p.row(tone, label, value);
+        if c.cause == crate::compare::Cause::FileChanged
+            && let Some(file) = res.winner().and_then(|h| h.file.as_ref())
+        {
+            p.row(
+                Muted,
+                "metadata",
+                format!(
+                    "{} bytes  ·  mtime {} (Unix ns)",
+                    file.bytes,
+                    file.modified_ns
+                        .map(|ns| ns.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                ),
+            );
+        }
+        if c.cause == crate::compare::Cause::Alternatives {
+            for h in res.candidates.iter().filter(|h| h.state != State::Selected) {
+                p.row(Muted, h.state.label(), result(Some(h)));
+            }
+        }
+    }
+}
+
+fn path_changes(p: &mut Page, d: &Delta) {
+    for e in &d.path {
+        let pos = |v: Option<usize>| v.map(rank).unwrap_or_else(|| "  –".into());
+        p.row(
+            if e.after.is_none() {
+                Coral
+            } else if e.before.is_none() {
+                Mint
+            } else {
+                Gold
+            },
+            &format!("{} → {}", pos(e.before), pos(e.after)),
+            format!(
+                "{}{}",
+                compact(&e.path),
+                if e.health_changed {
+                    "  ·  health changed"
+                } else {
+                    ""
+                }
+            ),
+        );
+        if e.health_changed {
+            for (label, issues) in [("− before", &e.issues_before), ("+ after", &e.issues_after)]
+            {
+                let status = if issues.is_empty() {
+                    "clear".into()
+                } else {
+                    issues
+                        .iter()
+                        .map(|i| i.label())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                };
+                p.row(Muted, label, status);
+            }
+        }
+    }
+}
+
 pub fn delta(d: &Delta, all: bool) -> Page {
     let mut p = Page::default();
     title(&mut p, "diff", format!("{}  →  {}", d.from, d.to));
@@ -595,29 +724,7 @@ pub fn delta(d: &Delta, all: bool) -> Page {
             "COMMAND",
             format!("{}   ·   {}", c.name, c.cause.label()),
         );
-        for (label, tone, res) in [("− before", Coral, &c.before), ("+ after", Mint, &c.after)] {
-            p.row(tone, label, result(res.winner()));
-            if c.cause == crate::compare::Cause::FileChanged
-                && let Some(file) = res.winner().and_then(|h| h.file.as_ref())
-            {
-                p.row(
-                    Muted,
-                    "metadata",
-                    format!(
-                        "{} bytes  ·  mtime {} (Unix ns)",
-                        file.bytes,
-                        file.modified_ns
-                            .map(|ns| ns.to_string())
-                            .unwrap_or_else(|| "unknown".into())
-                    ),
-                );
-            }
-            if c.cause == crate::compare::Cause::Alternatives {
-                for h in res.candidates.iter().filter(|h| h.state != State::Selected) {
-                    p.row(Muted, h.state.label(), result(Some(h)));
-                }
-            }
-        }
+        command_change(&mut p, c, false);
         if tips.insert(c.cause) {
             p.row(Iris, "next", c.cause.fix());
         }
@@ -634,44 +741,7 @@ pub fn delta(d: &Delta, all: bool) -> Page {
     }
     if !d.path.is_empty() {
         p.section(Iris, "PATH", "Search order");
-        for e in &d.path {
-            let pos = |v: Option<usize>| v.map(rank).unwrap_or_else(|| "  –".into());
-            p.row(
-                if e.after.is_none() {
-                    Coral
-                } else if e.before.is_none() {
-                    Mint
-                } else {
-                    Gold
-                },
-                &format!("{} → {}", pos(e.before), pos(e.after)),
-                format!(
-                    "{}{}",
-                    compact(&e.path),
-                    if e.health_changed {
-                        "  ·  health changed"
-                    } else {
-                        ""
-                    }
-                ),
-            );
-            if e.health_changed {
-                for (label, issues) in
-                    [("− before", &e.issues_before), ("+ after", &e.issues_after)]
-                {
-                    let status = if issues.is_empty() {
-                        "clear".into()
-                    } else {
-                        issues
-                            .iter()
-                            .map(|i| i.label())
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    };
-                    p.row(Muted, label, status);
-                }
-            }
-        }
+        path_changes(&mut p, d);
     }
     for (k, [x, y]) in &d.context {
         p.section(Iris, "CONTEXT", k);
