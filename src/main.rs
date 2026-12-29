@@ -40,7 +40,7 @@ struct Cli {
     /// Share a reduced report without paths, versions or custom names
     #[arg(long, global = true)]
     share: bool,
-    /// Trace every directory, audit all executables, or show every change
+    /// Show the full search trace, doctor inventory, or all changes
     #[arg(short, long, global = true)]
     all: bool,
 }

@@ -1,7 +1,7 @@
 //! Keep interpretation separate from filesystem evidence and presentation.
 use crate::{
     evidence,
-    scan::{self, Report, Resolution, State},
+    scan::{self, Hit, Report, Resolution, State},
 };
 use serde::Serialize;
 
@@ -38,6 +38,22 @@ pub fn findings<'a>(report: &'a Report, single: bool) -> Vec<Finding<'a>> {
     }
     all
 }
+/// Only suggest a fallback when its version hint agrees with every project pin.
+pub fn compatible_alternative<'a>(
+    report: &Report,
+    name: &str,
+    res: &'a Resolution,
+) -> Option<&'a Hit> {
+    res.candidates.iter().find(|h| {
+        h.state == State::Shadowed
+            && h.version.as_ref().is_some_and(|v| {
+                report
+                    .pins_for(name)
+                    .all(|p| evidence::matches(&p.wanted, v) == Some(true))
+            })
+    })
+}
+
 pub fn reasons<'a>(
     report: &Report,
     name: &'a str,
@@ -111,15 +127,7 @@ pub fn reasons<'a>(
             add("activation",format!("{marker} is set, but the selected path is outside its expected directory."),"Check for shims or linked directories. Reactivate the intended environment in this terminal if necessary.".into());
         }
         if conflict.is_none() && report.mismatched(name, res) {
-            let alternative = res.candidates.iter().find(|h| {
-                h.state == State::Shadowed
-                    && h.version.as_ref().is_some_and(|v| {
-                        report
-                            .pins_for(name)
-                            .all(|p| evidence::matches(&p.wanted, v) == Some(true))
-                    })
-            });
-            let fix = match alternative {
+            let fix = match compatible_alternative(report, name, res) {
                 Some(alt) => format!(
                     "PATH #{:02} looks compatible. Activate that toolchain before #{:02}, then recheck.",
                     alt.rank, winner.rank
