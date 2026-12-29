@@ -1,0 +1,30 @@
+[package]
+name = "why"
+version = "0.1.0"
+edition = "2024"
+description = "Stop guessing. Know what runs. Explain executable resolution and compare development environments."
+license = "MIT"
+authors = ["Murtaza Baanihali <https://dhem.io>"]
+repository = "https://github.com/murtazabaanihali/why"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
+crossterm = "0.28"
+directories = "6"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.8"
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

@@ -1,0 +1,158 @@
+<div align="center">
+
+# ╱╱ why
+
+**Stop guessing. Know what runs.**
+
+Explain a command. Find PATH conflicts. Compare the terminal that works with the one that doesn't.
+
+[Install](#install) · [Compare environments](#compare-environments) · [CLI](#cli) · [Keyboard](#keyboard) · [Privacy](#privacy) · [Contribute](CONTRIBUTING.md)
+
+</div>
+
+![why inspecting a Node version mismatch, showing the winner and a compatible shadowed installation](assets/inspect.png)
+
+Your terminal finds Node 22. Your editor finds Node 18. Both are in the same project, and both can see the same `.nvmrc`. **Which directory won, what changed, and what should you fix?**
+
+`why` traces external commands without running them. It works natively on Linux, macOS and Windows. One Rust binary, no daemon, no telemetry, no AI, no network service. Built with Clap, Ratatui and Crossterm.
+
+## Compare environments
+
+```sh
+# In the terminal that works
+why snapshot terminal
+
+# In the editor's terminal, in the same project
+why diff terminal live --command node
+```
+
+![Compare showing a PATH priority reversal and the resulting change in Node version hints](assets/compare.png)
+
+Both installations are still there. Their **order reversed**. Check where the editor inherits its PATH and which startup files initialize your manager. Reinstalling Node won't fix that ordering.
+
+- **Capture once, investigate later.** A snapshot inventories discoverable executables, including your own tools. You don't need to know the suspect command in advance.
+- **See causes, not just strings.** Separate changed winners, new or missing directories, priority reversals, changed link targets, altered file metadata, and changes to fallback candidates. Inserting one directory doesn't turn every shifted index into a new conflict.
+- **Compare the right context.** See project pins, working directory, platform, PATH health, Windows extension order and selected environment markers. No full environment dump.
+
+```sh
+why snapshot editor               # save the second side too
+why diff terminal editor          # compare two saved environments, offline
+why diff terminal editor --all    # don't fold long lists of changes
+why diff terminal live --share    # reduced report for an issue
+why snapshots                     # list saved names
+why remove editor                 # delete this snapshot
+```
+
+See the [field guide](docs/field-guide.md) for Git hooks, GUI apps, CI, and missing commands. `live` always means the current process environment, not another open terminal.
+
+## Install
+
+### From a checkout
+
+Use current stable Rust. No nightly or separately installed runtime is needed.
+
+```sh
+cargo install --path . --locked
+why --version
+```
+
+To try it without installing, use `cargo run --locked -- node` or `cargo run --locked` for the TUI. If another program already owns the name `why`, use `./target/release/why` after `cargo build --release --locked` instead of replacing it.
+
+### Prebuilt binaries
+
+The [release workflow](.github/workflows/ci.yml) builds **x86-64 and ARM64** for Linux (glibc), macOS and Windows (MSVC). These downloads and installers require a published [GitHub Release](https://github.com/murtazabaanihali/why/releases); until the first release, build from source.
+
+From a reviewed checkout, after a release is available:
+
+| System | Install | Default destination |
+| --- | --- | --- |
+| Linux / macOS | `sh ./install.sh` | `~/.local/bin/why` |
+| Windows PowerShell | `.\install.ps1` | `%LOCALAPPDATA%\Programs\why\why.exe` |
+
+The scripts download an archive and check its SHA-256 sidecar before replacing the destination binary. No elevation or PATH edits. Add the destination directory to PATH yourself if necessary. Set `WHY_VERSION` to pin a release, or `WHY_INSTALL_DIR` to select an absolute directory you control. For manual verification, archive names and uninstall steps see [releases](docs/releasing.md). Checksums are not signatures.
+
+## CLI
+
+| Question | Run |
+| --- | --- |
+| Which external executable wins? | `why python` |
+| Which directories were searched? | `why node --all` |
+| What does this specific link point to? | `why ./bin/tool` |
+| Is the environment healthy? | `why doctor` |
+| What about less common or private tools? | `why doctor --all` |
+| Which project version was requested? | `why rustc --json` |
+| What did my IDE or Git hook lose? | `why diff terminal hook` |
+| Is there a real executable named `doctor`? | `why -- doctor` |
+| What can I share? | `why doctor --share --json` |
+| Can I browse interactively? | `why` |
+
+| One command | Environment health |
+| :---: | :---: |
+| [![CLI explaining Node resolution](assets/explain.png)](assets/explain.png) | [![Doctor diagnosing duplicate and missing PATH entries](assets/doctor.png)](assets/doctor.png) |
+
+*Captured from the running binary in a Linux pseudoterminal using isolated example directories and fixture executables. The terminal cells are rendered with JetBrains Mono. No output text was added to the captures.*
+
+`doctor` looks for duplicate, missing, relative, inaccessible and world-writable PATH directories, competing installations, rejected candidates, inconsistent activation, and conflicting or unmet project pins. The default targets common development tools; `--all` expands the inventory. `--check` on `doctor` or `diff` makes findings or changes exit with status 1. Missing external commands also return 1; errors return 2. See [JSON, statuses and storage](docs/reference.md).
+
+## Performance
+
+A single lookup probes the requested name instead of listing every file on PATH. Snapshots enumerate each distinct readable directory and make additional targeted probes for known tools.
+
+On one Linux x86-64 workstation with 25 PATH entries and 5,439 discoverable commands, the 2.0 MiB release binary took **0.90 ms** for `why git`, **1.95 ms** for `why doctor`, **32.82 ms** to replace a snapshot, and **33.42 ms** to compare it with `live`. These are warm-cache medians of 20 process launches after three warmups, with stdout captured. They include startup, not terminal rendering. Cold disks, network mounts, security software and directory size can change these numbers considerably.
+
+## How much can it know?
+
+`why` identifies the first eligible **external file** in the PATH it inherits. It distinguishes a symlink to the same target from a different installation. Unix execute access and Windows `PATHEXT` are modeled separately. It cannot see the parent shell's functions, aliases, builtins or command cache. If results disagree, use `type -a NAME` in Bash/Zsh or `Get-Command NAME -All` in PowerShell.
+
+A path like `~/.nvm/versions/node/v22.14.0/bin/node` is evidence for **22.14.0**, not proof. A shim can dispatch elsewhere. `why` never invokes a discovered executable, even for `--version`. It reports unknowns rather than using a project request as the installed version.
+
+Node, Python, Ruby, Go, Rust, Java and other ecosystems are supported through [installation layouts and bounded project-file checks](docs/evidence.md), including `.nvmrc`, `.python-version`, `.tool-versions`, `mise.toml`, `package.json`, `pyproject.toml`, `go.mod` and `rust-toolchain.toml`.
+
+**Use the right tool.** [Bash](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html) and [PowerShell](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_command_precedence) know their own command precedence. [`which`](https://github.com/harryfei/which-rs) finds files. [`mise doctor`](https://mise.jdx.dev/cli/doctor.html) understands mise's configuration. [`direnv`](https://direnv.net/man/direnv.1.html) changes the environment. `why` compares the **result** across launch contexts, regardless of how each environment was assembled.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| `1` `2` `3` · `Tab` / `Shift+Tab` | Inspect, Doctor, Compare |
+| `/` · `Enter` · `Esc` | Filter, inspect a match or diagnose a missing name, reset |
+| `↑` `↓` or `k` `j` · `g` `G` | Navigate, jump to start/end |
+| `p` · `J` `K` · `PgDn` `PgUp` | Toggle PATH trace, scroll details, page through long reports |
+| `s` · `r` | Save a new private snapshot, refresh live data |
+| `a` `b` · `x` | Cycle the two comparison sides, swap direction |
+| `?` · `q` or `Ctrl+C` | Help, quit |
+
+The TUI requires interactive input and output. On narrow terminals it shows a single detail pane. Use `why --help` for noninteractive options.
+
+## Shell completions
+
+Generated locally by the installed binary. Pick your shell:
+
+```sh
+# Bash, current session
+source <(why completions bash)
+# Zsh, after compinit
+source <(why completions zsh)
+# Fish, current session
+why completions fish | source
+# Elvish: save the generated file and load it from your configuration
+why completions elvish > why.elv
+```
+
+```powershell
+why completions powershell | Out-String | Invoke-Expression
+```
+
+Only load completions from a binary you trust.
+
+## Privacy
+
+Inspection is read-only. `snapshot`, `remove` and the TUI's explicit save action manage local files. No shell profiles, PATH entries, permissions or project files are changed. No subprocess probes, plugin loading or telemetry.
+
+**Plain reports, JSON and snapshot files are private.** They can include absolute paths, project versions and custom program names. `--share` builds a separate summary from fixed labels, counts and recognized tool names. It omits paths, versions, snapshot names, custom command names and environment values. Review even this summary before posting. [Security model and reporting](SECURITY.md).
+
+## Contributing
+
+Contributions are welcome, especially small reproductions of surprising resolution behavior on different systems. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Please don't attach raw snapshots.
+
+Made by **[Murtaza Baanihali](https://dhem.io)** · [dhem.io](https://dhem.io) · [MIT License](LICENSE)

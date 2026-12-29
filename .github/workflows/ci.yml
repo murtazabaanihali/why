@@ -1,0 +1,170 @@
+name: CI and release
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  check:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+      - name: Require the package version as the release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "why") | .version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version for this Cargo.toml" >&2
+            exit 1
+          fi
+      - run: cargo fmt --all -- --check
+      - run: shellcheck install.sh
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: '[void][scriptblock]::Create((Get-Content -Raw -LiteralPath ./install.ps1))'
+
+  test:
+    needs: check
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --target "$TARGET" --no-self-update
+      - run: cargo clippy --locked --target "$TARGET" --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --target "$TARGET" --all-features
+      - name: Test Unix installer with a local fixture
+        if: runner.os != 'Windows'
+        run: |
+          export WHY_INSTALL_DIR="$RUNNER_TEMP/test bin" WHY_VERSION=v0.1.0
+          fixture="$RUNNER_TEMP/fixture"
+          mkdir "$fixture"
+          asset="why-$TARGET.tar.gz"
+          (cd "$fixture" && echo fixture > why && tar -czf "$asset" why && shasum -a 256 "$asset" > "$asset.sha256")
+          curl() {
+            while [[ $1 != --output ]]; do shift || return 1; done
+            [[ $3 == https://github.com/murtazabaanihali/why/releases/download/v0.1.0/* ]] || return 1
+            cp "$fixture/${3##*/}" "$2"
+          }
+          source ./install.sh
+          test -x "$WHY_INSTALL_DIR/why"
+          echo 'invalid' > "$fixture/$asset.sha256"
+          if source ./install.sh; then echo 'Accepted a bad checksum' >&2; exit 1; fi
+          cmp "$fixture/why" "$WHY_INSTALL_DIR/why"
+      - name: Test Windows installer with a local fixture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:WHY_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'test bin'
+          $asset = "why-$env:TARGET.zip"
+          Set-Content why.exe 'fixture'
+          Compress-Archive -LiteralPath why.exe -DestinationPath $asset
+          $hash = (Get-FileHash $asset).Hash.ToLowerInvariant()
+          Set-Content "$asset.sha256" "$hash  $asset" -Encoding ascii
+          function Invoke-WebRequest([switch]$UseBasicParsing, [uri]$Uri, [string]$OutFile) {
+            if ($Uri.AbsolutePath -notlike '/murtazabaanihali/why/releases/latest/download/*') { throw $Uri }
+            Copy-Item -LiteralPath $Uri.Segments[-1] -Destination $OutFile
+          }
+          ./install.ps1
+          Set-Content "$asset.sha256" 'invalid' -Encoding ascii
+          try { ./install.ps1; throw 'Accepted a bad checksum' }
+          catch { if ($_ -notmatch 'checksum mismatch') { throw } }
+          $result = Get-Content -LiteralPath (Join-Path $env:WHY_INSTALL_DIR 'why.exe')
+          if ($result -cne 'fixture') { throw 'Unexpected installer output' }
+      - name: Build and smoke-test release binary
+        if: github.ref_type == 'tag'
+        run: |
+          cargo build --release --locked --target "$TARGET" --bin why
+          binary="target/$TARGET/release/why"
+          if [[ $RUNNER_OS == Windows ]]; then binary+=.exe; fi
+          "$binary" --version
+          "$binary" completions bash > completions.bash
+          test -s completions.bash
+      - name: Package Unix archive
+        if: github.ref_type == 'tag' && runner.os != 'Windows'
+        run: |
+          mkdir dist
+          tar -czf "dist/why-$TARGET.tar.gz" README.md LICENSE -C "target/$TARGET/release" why
+      - name: Package Windows archive
+        if: github.ref_type == 'tag' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist
+          Compress-Archive -LiteralPath "target/$env:TARGET/release/why.exe", README.md, LICENSE -DestinationPath "dist/why-$env:TARGET.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: why-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'murtazabaanihali/why'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Do not check out or execute repository code in the write-enabled job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: why-*
+          merge-multiple: true
+          path: dist
+      - name: Checksum all six archives and publish
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archives=(why-{x86_64,aarch64}-{unknown-linux-gnu.tar.gz,apple-darwin.tar.gz,pc-windows-msvc.zip})
+          for archive in "${archives[@]}"; do
+            test -s "$archive"
+            sha256sum "$archive" > "$archive.sha256"
+          done
+          flags=(--verify-tag --generate-notes)
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}" \
+            "${archives[@]}" "${archives[@]/%/.sha256}"
