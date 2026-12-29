@@ -67,7 +67,7 @@
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
 
-    for file in "$archive" "$archive.sha256"; do
+    for file in "$archive" SHA256SUMS.txt; do
         curl -q --fail --silent --show-error --location --retry 3 \
             --proto '=https' --proto-redir '=https' --output "$tmp/$file" "$base/$file"
     done
@@ -78,8 +78,9 @@
     else
         fail 'need sha256sum or shasum'
     fi
-    checksum=$(cat "$tmp/$archive.sha256")
-    [ "$checksum" = "${digest%% *}  $archive" ] || fail 'SHA-256 checksum mismatch'
+    checksum=$(awk -v name="$archive" '($2 == name || $2 == "*" name) && NF == 2 { print $1; exit }' "$tmp/SHA256SUMS.txt")
+    [ -n "$checksum" ] || fail "missing checksum for $archive in SHA256SUMS.txt"
+    [ "$checksum" = "${digest%% *}" ] || fail 'SHA-256 checksum mismatch'
 
     # Never allow archive paths or symlinks to determine where we write.
     tar -xOzf "$tmp/$archive" why > "$tmp/why"
