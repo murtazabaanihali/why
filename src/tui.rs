@@ -3,6 +3,7 @@ use crate::{
     compare, diagnose,
     scan::{self, Report, Scanner},
     store,
+    view::outline::{self, Health, Outline},
     view::{
         self, Page,
         Tone::{self, *},
@@ -56,6 +57,13 @@ struct App {
     mode: Mode,
     filter: String,
     trace: bool,
+    all_commands: bool,
+    full_doctor: bool,
+    health: Health,
+    changes: Option<Outline>,
+    cursor: usize,
+    expanded: bool,
+    follow: bool,
     input: String,
     selected: usize,
     offset: usize,
@@ -70,7 +78,7 @@ struct App {
 impl App {
     fn start(r: &Report) -> Self {
         let mut app = Self::default();
-        app.refresh_list(r);
+        app.refresh(r);
         app.reload_snapshots();
         app
     }
@@ -83,40 +91,67 @@ impl App {
         self.a = 0;
         self.snapshots.push("live".into());
     }
+    fn refresh(&mut self, r: &Report) {
+        self.health = outline::health(r);
+        self.refresh_list(r);
+        self.reset_outline();
+    }
+    fn reset_outline(&mut self) {
+        self.cursor = 0;
+        self.expanded = false;
+        self.follow = true;
+        self.offset = 0;
+    }
+    fn group(&self, r: &Report, name: &str) -> usize {
+        if self.health.alerts.contains_key(name) {
+            0
+        } else if scan::COMMON.contains(&name) || r.pins_for(name).next().is_some() {
+            1
+        } else {
+            2
+        }
+    }
     fn refresh_list(&mut self, r: &Report) {
         let query = self.filter.to_lowercase();
-        self.names = r
+        let focused = query.is_empty() && !self.all_commands;
+        let mut names = r
             .tools
             .keys()
             .filter(|n| n.to_lowercase().contains(&query))
+            .filter(|n| !focused || self.group(r, n) != 2)
             .cloned()
-            .collect();
-        self.names.sort_by_cached_key(|n| {
-            let res = &r.tools[n];
-            let priority = if r.mismatched(n, res) {
-                0
-            } else if r.pins_for(n).next().is_some() {
-                1
-            } else if scan::COMMON.contains(&n.as_str()) {
-                if res.shadows() > 0 { 2 } else { 3 }
-            } else {
-                4
-            };
+            .collect::<Vec<_>>();
+        // An inventory of entirely custom commands is still browsable.
+        if focused && names.is_empty() {
+            names.extend(r.tools.keys().cloned());
+        }
+        names.sort_by_cached_key(|n| {
             (
                 !n.eq_ignore_ascii_case(&query),
                 !n.to_lowercase().starts_with(&query),
-                priority,
+                self.group(r, n),
+                self.health.alerts.get(n) != Some(&Coral),
+                r.pins_for(n).next().is_none(),
                 scan::COMMON
                     .iter()
-                    .position(|&k| k == n)
+                    .position(|k| k == n)
                     .unwrap_or(usize::MAX),
             )
         });
+        self.names = names;
         self.selected = 0;
         self.offset = 0;
     }
+    fn outline(&self) -> Option<&Outline> {
+        match self.tab {
+            1 if !self.full_doctor => Some(&self.health.outline),
+            2 => self.changes.as_ref(),
+            _ => None,
+        }
+    }
     fn compare(&mut self, r: &Report) {
-        self.offset = 0;
+        self.reset_outline();
+        self.changes = None;
         let mut p = Page::default();
         if self.snapshots.len() < 2 {
             p.section(
@@ -140,7 +175,11 @@ impl App {
                 }
             };
             match (read(a), read(b)) {
-                (Ok(x), Ok(y)) => p = view::delta(&compare::diff(a, b, &x, &y, None), true),
+                (Ok(x), Ok(y)) => {
+                    let d = compare::diff(a, b, &x, &y, None);
+                    self.changes = Some(outline::changes(&d));
+                    self.expanded = true;
+                }
                 (Err(e), _) | (_, Err(e)) => p.section(Coral, "ERROR", e),
             }
         }
@@ -148,9 +187,10 @@ impl App {
     }
     fn go(&mut self, tab: usize, r: &Report) {
         self.tab = tab;
-        self.offset = 0;
         if tab == 2 {
             self.compare(r);
+        } else {
+            self.reset_outline();
         }
     }
     fn move_by(&mut self, n: isize) {
@@ -160,6 +200,12 @@ impl App {
                 .saturating_add_signed(n)
                 .min(self.names.len().saturating_sub(1));
             self.offset = 0;
+        } else if let Some(out) = self.outline() {
+            self.cursor = self
+                .cursor
+                .saturating_add_signed(n)
+                .min(out.items.len().saturating_sub(1));
+            self.follow = true;
         } else {
             self.scroll(n);
         }
@@ -187,7 +233,7 @@ impl App {
                 }) {
                     Ok(fresh) => {
                         *r = fresh;
-                        self.refresh_list(r);
+                        self.refresh(r);
                         self.reload_snapshots();
                         self.a = self
                             .snapshots
@@ -223,7 +269,7 @@ impl App {
                             Ok(scanner) => {
                                 let n = scan::key(&self.filter);
                                 r.tools.insert(n.clone(), scanner.resolve(&n));
-                                self.refresh_list(r);
+                                self.refresh(r);
                             }
                             Err(e) => self.message = e,
                         }
@@ -261,6 +307,9 @@ impl App {
                 self.refresh_list(r);
             }
             Esc => {
+                self.all_commands = false;
+                self.full_doctor = false;
+                self.trace = false;
                 self.filter.clear();
                 self.refresh_list(r);
                 self.go(0, r);
@@ -273,6 +322,23 @@ impl App {
             PageUp => self.scroll(-10),
             Home | Char('g') => self.move_by(isize::MIN),
             End | Char('G') => self.move_by(isize::MAX),
+            Enter if self.outline().is_some() => {
+                self.expanded = !self.expanded;
+                self.follow = true;
+            }
+            Char('a') if self.tab == 0 => {
+                let current = self.names.get(self.selected).cloned();
+                self.filter.clear();
+                self.all_commands = !self.all_commands;
+                self.refresh_list(r);
+                if let Some(i) = self.names.iter().position(|n| Some(n) == current.as_ref()) {
+                    self.selected = i;
+                }
+            }
+            Char('a') if self.tab == 1 => {
+                self.full_doctor = !self.full_doctor;
+                self.reset_outline();
+            }
             Char('p') if self.tab == 0 => {
                 self.trace = !self.trace;
                 self.offset = 0;
@@ -284,7 +350,7 @@ impl App {
             Char('r') => match Scanner::current() {
                 Ok(s) => {
                     *r = s.inventory(true);
-                    self.refresh_list(r);
+                    self.refresh(r);
                     self.reload_snapshots();
                     self.go(self.tab, r);
                 }
@@ -321,82 +387,28 @@ impl App {
             return;
         }
         let wide = area.width >= 82;
-        let [nav, stats, body, bar] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Length(2),
+        let roomy = area.height >= 16;
+        let [nav, body, bar] = Layout::vertical([
+            Constraint::Length(if roomy { 3 } else { 2 }),
             Constraint::Fill(1),
-            Constraint::Length(2),
+            Constraint::Length(if roomy { 2 } else { 1 }),
         ])
         .areas(area.inner(Margin::new(1, 0)));
         let mut top = vec![span(Mint, " ╱╱ ").bold(), span(Text, "why  ").bold()];
         for (i, tab) in ["Inspect", "Doctor", "Compare"].iter().enumerate() {
-            let s = format!(" {} {tab} ", i + 1);
+            let mut label = format!(" {} {tab} ", i + 1);
+            if i == 1 && self.health.count > 0 && area.width >= 60 {
+                label.push_str(&format!("({}) ", self.health.count));
+            }
             top.push(if i == self.tab {
-                badge(Mint, s)
+                badge(Mint, label)
             } else {
-                span(Muted, s)
+                span(Muted, label)
             });
             top.push(Span::raw(" "));
         }
-        let nav = Rect::new(nav.x, nav.y + 1, nav.width, 1);
+        let nav = Rect::new(nav.x, nav.y + u16::from(roomy), nav.width, 1);
         f.render_widget(Line::from(top), nav);
-        if wide {
-            f.render_widget(
-                Line::from(vec![
-                    span(Mint, "● "),
-                    span(Muted, format!("LOCAL   /   {} {}  ", r.os, r.arch)),
-                ])
-                .right_aligned(),
-                nav,
-            );
-        }
-        let mut status = vec![
-            span(Text, format!("  {}", r.count())).bold(),
-            span(
-                Muted,
-                if r.count() == 1 {
-                    " command    "
-                } else {
-                    " commands    "
-                },
-            ),
-            span(Text, r.path.len().to_string()).bold(),
-            span(
-                Muted,
-                if r.path.len() == 1 {
-                    " PATH entry    "
-                } else {
-                    " PATH entries    "
-                },
-            ),
-            span(Gold, r.path_problems().to_string()).bold(),
-            span(
-                Muted,
-                if r.path_problems() == 1 {
-                    " warning"
-                } else {
-                    " warnings"
-                },
-            ),
-        ];
-        if wide {
-            status.extend([
-                span(Muted, "    │    "),
-                span(Iris, (self.snapshots.len() - 1).to_string()),
-                span(
-                    Muted,
-                    if self.snapshots.len() == 2 {
-                        " snapshot"
-                    } else {
-                        " snapshots"
-                    },
-                ),
-            ]);
-        }
-        f.render_widget(
-            Line::from(status),
-            Rect::new(stats.x, stats.y + 1, stats.width, 1),
-        );
         match self.tab {
             0 => {
                 let [side, detail] = Layout::horizontal([
@@ -408,10 +420,7 @@ impl App {
                     self.side(f, side, r);
                 }
                 let (title, page) = if let Some(n) = self.names.get(self.selected) {
-                    (
-                        format!("RESOLUTION   /   {}", clean(n)),
-                        view::explain(r, n, self.trace, true),
-                    )
+                    (clean(n), view::explain(r, n, self.trace, true))
                 } else {
                     let mut p = Page::default();
                     p.section(
@@ -427,22 +436,54 @@ impl App {
                 };
                 self.max_scroll = draw_page(f, detail, &title, &page, self.offset);
             }
-            1 => {
-                let findings = diagnose::findings(r, false);
-                self.max_scroll = draw_page(
-                    f,
-                    body,
-                    "ENVIRONMENT   /   health check",
-                    &view::doctor(r, &findings, true),
-                    self.offset,
-                );
-            }
             _ => {
-                let title = format!(
-                    "COMPARE    a: {}    →    b: {}",
-                    self.snapshots[self.a], self.snapshots[self.b]
-                );
-                self.max_scroll = draw_page(f, body, &title, &self.comparison, self.offset);
+                let title = if self.tab == 1 {
+                    if self.full_doctor {
+                        "ENVIRONMENT   /   full report"
+                    } else {
+                        "ENVIRONMENT   /   health"
+                    }
+                    .to_owned()
+                } else if self.snapshots.len() < 2 {
+                    "Compare environments".into()
+                } else {
+                    format!(
+                        "a: {}    →    b: {}",
+                        clean(&self.snapshots[self.a]),
+                        clean(&self.snapshots[self.b])
+                    )
+                };
+                if let Some(out) = self.outline() {
+                    let inner = block("").inner(body);
+                    let (lines, selected) =
+                        outline_lines(out, self.cursor, self.expanded, inner.width);
+                    if self.follow {
+                        let height = usize::from(inner.height);
+                        if self.expanded
+                            || selected < self.offset
+                            || selected >= self.offset + height
+                        {
+                            self.offset = if self.cursor == 0 {
+                                0
+                            } else {
+                                selected.saturating_sub(1)
+                            };
+                        }
+                        self.follow = false;
+                    }
+                    self.max_scroll = draw_lines(f, body, &title, lines, self.offset);
+                } else if self.tab == 1 {
+                    let findings = diagnose::findings(r, false);
+                    self.max_scroll = draw_page(
+                        f,
+                        body,
+                        &title,
+                        &view::doctor(r, &findings, true),
+                        self.offset,
+                    );
+                } else {
+                    self.max_scroll = draw_page(f, body, &title, &self.comparison, self.offset);
+                }
             }
         }
         self.offset = self.offset.min(self.max_scroll);
@@ -457,13 +498,23 @@ impl App {
         } else {
             let mut keys = vec![];
             let hints = match self.tab {
-                0 => "/ search|↑↓ select|p PATH|J/K scroll|s save|r refresh|? help|q quit",
-                1 => "↑↓ scroll|s save|r refresh|? help|q quit",
-                _ => "a/b cycle|x swap|↑↓ scroll|s save|? help|q quit",
+                0 if wide && self.trace => "/ search|↑↓ select|p summary|? help|q quit",
+                0 if wide => "/ search|↑↓ select|p details|? help|q quit",
+                0 => "/ find|↑↓ move|a list|p path|? help|q quit",
+                1 if self.full_doctor => "↑↓ scroll|a summary|? help|q quit",
+                1 if self.health.count == 0 => "a full report|? help|q quit",
+                1 => "↑↓ move|Enter toggle|a all|? help|q quit",
+                _ if self.snapshots.len() < 2 => "s save snapshot|? help|q quit",
+                _ if self.changes.as_ref().is_none_or(|o| o.items.is_empty()) => {
+                    "a/b cycle|x swap|? help|q quit"
+                }
+                _ if wide => "↑↓ select|Enter toggle|a/b cycle|x swap|? help|q quit",
+                _ => "↑↓ move|Enter toggle|a/b pick|x swap|? help",
             };
             for hint in hints.split('|') {
                 let (k, v) = hint.split_once(' ').unwrap();
-                keys.push(span(Mint, format!("  {k} ")).bold());
+                let pad = if wide { "  " } else { " " };
+                keys.push(span(Mint, format!("{pad}{k} ")).bold());
                 keys.push(span(Muted, v.to_string()));
             }
             keys
@@ -474,52 +525,77 @@ impl App {
         }
     }
     fn side(&self, f: &mut Frame, area: Rect, r: &Report) {
-        let block = block(format!("COMMANDS   /   {}", self.names.len()));
-        let inside = block.inner(area);
-        f.render_widget(block, area);
-        let height = inside.height.saturating_sub(2) as usize;
-        let start = self
-            .selected
-            .saturating_sub(height / 2)
-            .min(self.names.len().saturating_sub(height));
-        let mut lines = vec![
-            Line::from(vec![
-                span(Mint, " /  "),
-                span(
-                    Muted,
-                    if self.filter.is_empty() {
-                        "Search commands".to_string()
-                    } else {
-                        clean(&self.filter)
-                    },
-                ),
-            ]),
-            Line::raw(""),
-        ];
+        let panel = block(if self.filter.is_empty() {
+            "Commands".into()
+        } else {
+            view::plural(self.names.len(), "match", "matches")
+        });
+        let inside = panel.inner(area);
+        f.render_widget(panel, area);
+        let [search, list, toggle] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(inside);
+        let query = if self.filter.is_empty() {
+            "Search commands".into()
+        } else {
+            clean(&self.filter)
+        };
+        f.render_widget(
+            Line::from(vec![span(Mint, " /  "), span(Muted, query)]),
+            search,
+        );
+        let action = if self.all_commands {
+            "Focused list".into()
+        } else {
+            format!("All commands ({})", r.tools.len())
+        };
+        f.render_widget(
+            Line::from(vec![span(Mint, " a  "), span(Muted, action)]),
+            toggle,
+        );
+        let height = list.height as usize;
+        // Leave room for group labels even on the shortest supported screen.
+        let start = self.selected.saturating_sub(height.saturating_sub(2) / 2);
+        let mut lines = Vec::new();
+        let mut previous = None;
         for (i, n) in self.names.iter().enumerate().skip(start).take(height) {
-            let res = &r.tools[n];
+            let group = self.group(r, n);
+            if self.filter.is_empty() && previous != Some(group) {
+                if height >= 10 {
+                    lines.push(Line::raw(""));
+                }
+                let category = ["NEEDS ATTENTION", "DEVELOPER TOOLS", "OTHER COMMANDS"][group];
+                lines.push(Line::from(
+                    span(
+                        if group == 0 { Gold } else { Muted },
+                        format!(" {category}"),
+                    )
+                    .bold(),
+                ));
+                previous = Some(group);
+            }
             let active = i == self.selected;
-            let (tone, icon) = if res.winner().is_none() || r.mismatched(n, res) {
-                (Coral, "!")
-            } else if res.shadows() > 0 {
-                (Gold, "◆")
-            } else {
-                (Mint, "·")
-            };
             let mut line = Line::from(vec![
                 span(Mint, if active { " ▸ " } else { "   " }),
-                span(tone, format!("{icon}  ")),
                 span(if active { Mint } else { Text }, clean(n)),
             ]);
+            if let Some(&tone) = self.health.alerts.get(n) {
+                line.spans
+                    .push(span(tone, if tone == Coral { "  !" } else { "  ◆" }));
+            }
             if active {
-                line.spans.push(Span::raw(" ".repeat(
-                    inside.width as usize - line.width().min(inside.width as usize),
-                )));
+                let pad = (list.width as usize).saturating_sub(line.width());
+                line.spans.push(Span::raw(" ".repeat(pad)));
                 line = line.bg(SELECT).bold();
+                // A run of short groups can consume more space than the rows.
+                lines.drain(..(lines.len() + 1).saturating_sub(height));
             }
             lines.push(line);
         }
-        f.render_widget(Paragraph::new(lines), inside);
+        f.render_widget(Paragraph::new(lines), list);
     }
     fn modal(&self, f: &mut Frame) {
         let save = self.mode == Mode::Save;
@@ -533,7 +609,7 @@ impl App {
             height,
         );
         f.render_widget(Clear, rect);
-        let lines = if save {
+        let mut lines = if save {
             vec![
                 Line::raw(""),
                 Line::from(span(
@@ -551,48 +627,27 @@ impl App {
             ]
         } else {
             vec![
+                Line::from(span(Mint, "  1 2 3  Tabs  ·  Tab / Shift+Tab cycle").bold()),
+                Line::from(span(Text, "  /      Search all  ·  Esc resets")),
+                Line::from(span(Text, "  ↑↓ j k Select or scroll  ·  g G jump")),
+                Line::from(span(Text, "  J K    Scroll details  ·  PgUp PgDn page")),
+                Line::from(span(Text, "  Enter  Inspect result / toggle details")),
+                Line::from(span(Text, "  a      All commands / full Doctor")),
+                Line::from(span(Text, "  p      Toggle Inspect PATH trace")),
+                Line::from(span(Text, "  a b x  Compare left, right, swap")),
+                Line::from(span(Text, "  s / r  Save private snapshot / refresh")),
+                Line::from(span(Text, "  q      Quit  ·  Ctrl+C also quits")),
                 Line::raw(""),
-                Line::from(span(Mint, "  ╱╱ why    Stop guessing. Know what runs.").bold()),
-                Line::raw(""),
-                Line::from(span(
-                    Text,
-                    "  1 / 2 / 3   Inspect, Doctor, Compare   ·   Tab cycles",
-                )),
-                Line::from(span(
-                    Text,
-                    "  /           Filter, then Enter to inspect · Esc resets",
-                )),
-                Line::from(span(
-                    Text,
-                    "  ↑ ↓  j k    Move selection or scroll · g / G jump",
-                )),
-                Line::from(span(
-                    Text,
-                    "  J K  PgDn   Scroll details · p toggles the full PATH trace",
-                )),
-                Line::from(span(
-                    Text,
-                    "  s / r       Save a private snapshot / refresh live data",
-                )),
-                Line::from(span(
-                    Text,
-                    "  a b x       Cycle left, right, swap in Compare",
-                )),
-                Line::from(span(Text, "  q  Ctrl+C   Quit")),
-                Line::raw(""),
-                Line::from(span(
-                    Gold,
-                    "  ! missing or pin conflict   ◆ shadowed   · selected",
-                )),
-                Line::from(span(
-                    Muted,
-                    "  External commands only. Shell aliases can take precedence.",
-                )),
+                Line::from(span(Gold, "  ! conflict or missing   ◆ review")),
+                Line::from(span(Muted, "  External files only, not shell aliases.")),
                 Line::raw(""),
                 Line::from(span(Iris, "  Made by Murtaza Baanihali  ·  dhem.io")),
                 Line::from(span(Muted, "  Press any key to close")),
             ]
         };
+        if !save && height < 18 {
+            lines.truncate(10);
+        }
         f.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
@@ -601,22 +656,9 @@ impl App {
         );
     }
 }
-fn draw_page(f: &mut Frame, area: Rect, title: &str, page: &Page, offset: usize) -> usize {
-    let mut panel = block(title.to_owned());
-    let inside = panel.inner(area);
-    let rows = page.wrap(inside.width.into());
-    let max = rows.len().saturating_sub(inside.height as usize);
-    let offset = offset.min(max);
-    if max > 0 {
-        panel = panel.title_bottom(
-            Line::from(span(Muted, format!(" ↑↓  {} / {} ", offset + 1, max + 1))).right_aligned(),
-        );
-    }
-    f.render_widget(panel, area);
-    let lines = rows
+fn page_lines(page: &Page, width: u16) -> Vec<Line<'static>> {
+    page.wrap(width.into())
         .into_iter()
-        .skip(offset)
-        .take(inside.height as usize)
         .map(|r| {
             let label = span(r.tone, format!(" {:12} ", r.label));
             let body = span(if r.tone == Muted { Muted } else { Text }, r.body);
@@ -625,8 +667,88 @@ fn draw_page(f: &mut Frame, area: Rect, title: &str, page: &Page, offset: usize)
                 if r.heading { body.bold() } else { body },
             ])
         })
+        .collect()
+}
+
+fn outline_lines(
+    out: &Outline,
+    cursor: usize,
+    expanded: bool,
+    width: u16,
+) -> (Vec<Line<'static>>, usize) {
+    let tone = if out.items.is_empty() { Mint } else { Text };
+    let mut lines = view::wrap_text(&out.summary, usize::from(width.saturating_sub(2)))
+        .into_iter()
+        .map(|s| Line::from(span(tone, format!(" {s}"))).bold())
         .collect::<Vec<_>>();
-    f.render_widget(Paragraph::new(lines), inside);
+    lines.push(Line::raw(""));
+    let mut selected = 0;
+    for (i, item) in out.items.iter().enumerate() {
+        let active = i == cursor;
+        let open = active && expanded;
+        if active {
+            selected = lines.len();
+        }
+        for (j, part) in view::wrap_text(&item.title, usize::from(width.saturating_sub(4)))
+            .into_iter()
+            .enumerate()
+        {
+            let arrow = if j != 0 {
+                "    "
+            } else if open {
+                " ▾  "
+            } else {
+                " ▸  "
+            };
+            let line = Line::from(span(item.tone, format!("{arrow}{part}")));
+            lines.push(if active { line.bg(SELECT).bold() } else { line });
+        }
+        if open {
+            lines.extend(page_lines(&item.details, width));
+            lines.push(Line::raw(""));
+        }
+    }
+    if let Some(note) = &out.note {
+        lines.push(Line::raw(""));
+        for part in view::wrap_text(note, usize::from(width.saturating_sub(4))) {
+            lines.push(Line::from(span(Mint, format!(" {part}"))));
+        }
+    }
+    (lines, selected)
+}
+
+fn draw_page(f: &mut Frame, area: Rect, title: &str, page: &Page, offset: usize) -> usize {
+    let lines = page_lines(page, block("").inner(area).width);
+    draw_lines(f, area, title, lines, offset)
+}
+
+fn draw_lines(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    offset: usize,
+) -> usize {
+    let mut panel = block(title.to_owned());
+    let inside = panel.inner(area);
+    let max = lines.len().saturating_sub(inside.height as usize);
+    let offset = offset.min(max);
+    if max > 0 {
+        panel = panel.title_bottom(
+            Line::from(span(
+                Muted,
+                format!(" J/K scroll  {} / {} ", offset + 1, max + 1),
+            ))
+            .right_aligned(),
+        );
+    }
+    f.render_widget(panel, area);
+    let visible = lines
+        .into_iter()
+        .skip(offset)
+        .take(inside.height as usize)
+        .collect::<Vec<_>>();
+    f.render_widget(Paragraph::new(visible), inside);
     max
 }
 fn session(r: &mut Report) -> io::Result<()> {
@@ -669,7 +791,7 @@ mod tests {
             snapshots: vec!["live".into()],
             ..App::default()
         };
-        app.refresh_list(&r);
+        app.refresh(&r);
         (app, r)
     }
     fn press(a: &mut App, r: &mut Report, key: KeyCode) -> bool {
@@ -708,6 +830,128 @@ mod tests {
         press(&mut a, &mut r, Esc);
         assert!(press(&mut a, &mut r, Char('q')));
     }
+    fn conflict() -> (App, Report) {
+        let (mut a, mut r) = fixture();
+        r.path = serde_json::from_value(serde_json::json!([
+            {"path":"/bin","issues":[]},
+            {"path":"/bin","issues":[{"duplicate":1}]},
+            {"path":"/bin","issues":[{"duplicate":1}]},
+            {"path":"/other","issues":[]},
+            {"path":"/gone","issues":["missing"]}
+        ]))
+        .unwrap();
+        r.tools.insert(
+            "node".into(),
+            serde_json::from_value(serde_json::json!({
+                "candidates":[
+                    {"rank":1,"path":"/bin/node","state":"selected","version":"18.0"},
+                    {"rank":4,"path":"/other/node","state":"shadowed","version":"22.0"}
+                ]
+            }))
+            .unwrap(),
+        );
+        r.tools.insert(
+            "git".into(),
+            serde_json::from_value(serde_json::json!({
+                "candidates":[{"rank":1,"path":"/bin/git","state":"selected"}]
+            }))
+            .unwrap(),
+        );
+        r.pins.push(crate::evidence::Pin {
+            command: "node".into(),
+            source: ".nvmrc".into(),
+            wanted: "22".into(),
+        });
+        a.refresh(&r);
+        (a, r)
+    }
+
+    #[test]
+    fn focused_inspector_can_reach_the_full_inventory() {
+        use KeyCode::*;
+        let (mut a, mut r) = conflict();
+        assert_eq!(a.names, ["node", "git"]);
+        let wide = render(&mut a, &r, 116, 25);
+        for text in [
+            "NEEDS ATTENTION",
+            "DEVELOPER TOOLS",
+            "Selected",
+            "CONFLICT",
+            "/other/node",
+            "Next step",
+        ] {
+            assert!(wide.contains(text), "{text}");
+        }
+        assert!(!wide.contains("PATH entries"));
+        press(&mut a, &mut r, Down);
+        press(&mut a, &mut r, Char('a'));
+        assert_eq!(a.names[a.selected], "git");
+        press(&mut a, &mut r, End);
+        assert!(render(&mut a, &r, 82, 12).contains("▸ custom"));
+        press(&mut a, &mut r, Char('a'));
+        assert_eq!(a.names, ["node", "git"]);
+        for key in [Char('/'), Char('c'), Char('u'), Enter] {
+            press(&mut a, &mut r, key);
+        }
+        assert_eq!(a.names, ["custom"]);
+        assert!(render(&mut a, &r, 48, 12).contains("NOT FOUND"));
+    }
+
+    #[test]
+    fn doctor_groups_findings_and_expands_one_row_at_a_time() {
+        use KeyCode::*;
+        let (mut a, mut r) = conflict();
+        press(&mut a, &mut r, Char('2'));
+        let summary = render(&mut a, &r, 100, 24);
+        // One command with two findings, and three affected directories.
+        assert!(summary.contains("Doctor (4)"));
+        assert!(summary.contains("1 command to review"));
+        assert!(summary.contains("2 duplicate entries"));
+        assert!(summary.contains("1 missing directory"));
+        assert!(!summary.contains("/bin/node"));
+        press(&mut a, &mut r, Enter);
+        assert!(render(&mut a, &r, 100, 24).contains("22.0 looks compatible"));
+        press(&mut a, &mut r, Down);
+        let expanded = render(&mut a, &r, 66, 22);
+        assert!(expanded.contains("same as #01"));
+        assert!(!expanded.contains("/bin/node"));
+        press(&mut a, &mut r, Enter);
+        assert!(!render(&mut a, &r, 66, 22).contains("same as #01"));
+        press(&mut a, &mut r, Char('a'));
+        assert!(render(&mut a, &r, 100, 24).contains("same directory as #01"));
+        press(&mut a, &mut r, Char('a'));
+        assert!(!a.full_doctor && !a.expanded);
+        assert_eq!(a.cursor, 0);
+    }
+
+    #[test]
+    fn compare_shows_impact_from_captured_evidence_and_scrolls() {
+        use KeyCode::*;
+        let (mut a, mut r) = conflict();
+        let mut other = r.clone();
+        other.tools.get_mut("node").unwrap().candidates[0].version = Some("19.0".into());
+        other.cwd = "test\\dir\x1b[31m\n".into();
+        let d = compare::diff("base", "live", &r, &other, None);
+        a.tab = 2;
+        a.snapshots = vec!["base".into(), "live".into()];
+        a.b = 1;
+        a.changes = Some(outline::changes(&d));
+        a.expanded = true;
+        let wide = render(&mut a, &r, 106, 22);
+        assert!(wide.contains("18.0 → 19.0 (inferred from paths)"));
+        assert!(wide.contains("Next step"));
+        render(&mut a, &r, 48, 12);
+        press(&mut a, &mut r, PageDown);
+        assert!(a.offset > 0);
+        press(&mut a, &mut r, Down);
+        let context = render(&mut a, &r, 90, 20);
+        assert!(context.contains("working directory changed"));
+        assert!(context.contains("�[31m�"));
+        assert!(!context.contains("19.0"));
+        press(&mut a, &mut r, Enter);
+        assert!(!render(&mut a, &r, 90, 20).contains("�[31m�"));
+    }
+
     #[test]
     fn resize_and_cancel_never_require_disk() {
         let (mut a, mut r) = fixture();
