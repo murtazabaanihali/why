@@ -2,13 +2,22 @@
 # Run with sh, not source. Keep the download and replacement on one filesystem.
 (
     set -eu
-    umask 077
 
     fail() {
         printf 'why: %s\n' "$*" >&2
         exit 1
     }
 
+    if [ "$#" -ne 0 ]; then
+        [ "$#" -eq 1 ] && [ "$1" = --source ] || fail 'usage: ./install.sh [--source]'
+        [ -z "${WHY_VERSION:-}${WHY_INSTALL_DIR:-}" ] ||
+            fail 'WHY_VERSION and WHY_INSTALL_DIR are for prebuilt releases only'
+        command -v cargo >/dev/null 2>&1 || fail 'install stable Rust and Cargo to build from source'
+        CDPATH='' cd "$(dirname "$0")"
+        exec cargo install --locked --path . --bin why
+    fi
+
+    umask 077
     releases=https://github.com/murtazabaanihali/why/releases
     if [ -n "${WHY_VERSION:-}" ]; then
         version=${WHY_VERSION#v}

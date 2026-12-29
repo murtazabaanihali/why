@@ -1,5 +1,13 @@
 # Reference · schema 1
 
+## Installation
+
+The [quick install](../README.md#quick-install) commands execute the installer from `main`. To review it first, download the script from a trusted commit and run `sh ./install.sh` or `.\install.ps1` locally.
+
+From a trusted checkout, `./install.sh --source` or `.\install.ps1 -Source` runs `cargo install --locked --path . --bin why` in the repository root. Use `CARGO_INSTALL_ROOT` to change Cargo's install prefix; the executable goes in its `bin` subdirectory.
+
+With no arguments, the scripts install a [prebuilt release](releasing.md#verify-downloads-and-installers). Only this mode accepts `WHY_VERSION` and `WHY_INSTALL_DIR`. A failed download or checksum never triggers a source build.
+
 ## Lookup model
 
 `why NAME` walks the inherited PATH in order. Indexes are **one-based**; `rank: 0` denotes an explicit path such as `./tool`. Use `why -- NAME` for a name that collides with a subcommand or starts with a hyphen. The process must be started in the relevant working directory. An unset PATH is reported as unset; no platform or shell fallback path is invented.

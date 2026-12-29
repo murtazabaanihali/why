@@ -47,29 +47,47 @@ See the [field guide](docs/field-guide.md) for Git hooks, GUI apps, CI, and miss
 
 ## Install
 
-### From a checkout
+### Quick install
 
-Use current stable Rust. No nightly or separately installed runtime is needed.
+Install the latest stable [release](https://github.com/murtazabaanihali/why/releases) without cloning the repo or installing Rust. **Before the first release, use [Cargo](#build-from-source) instead.**
+
+**Linux (glibc) / macOS**
 
 ```sh
-cargo install --path . --locked
-why --version
+curl -fsSL https://raw.githubusercontent.com/murtazabaanihali/why/main/install.sh | bash
 ```
 
-To try it without installing, use `cargo run --locked -- node` or `cargo run --locked` for the TUI. If another program already owns the name `why`, use `./target/release/why` after `cargo build --release --locked` instead of replacing it.
+**Windows PowerShell**
 
-### Prebuilt binaries
+```powershell
+irm https://raw.githubusercontent.com/murtazabaanihali/why/main/install.ps1 | iex
+```
 
-The [release workflow](.github/workflows/ci.yml) builds **x86-64 and ARM64** for Linux (glibc), macOS and Windows (MSVC). These downloads and installers require a published [GitHub Release](https://github.com/murtazabaanihali/why/releases); until the first release, build from source.
+These commands run [install.sh](install.sh) or [install.ps1](install.ps1) from `main`. The script detects x86-64 or ARM64 and verifies the archive's SHA-256 before replacing the binary. Prefer not to run downloaded code directly? Use the manual steps below.
 
-From a reviewed checkout, after a release is available:
+The default install directory is `~/.local/bin` on Unix or `%LOCALAPPDATA%\Programs\why` on Windows. Add it to PATH if needed, then run `why --version`. The scripts don't edit your shell profile or PATH. See [installer options](docs/releasing.md#verify-downloads-and-installers) to pin a version or choose a different install directory.
 
-| System | Install | Default destination |
-| --- | --- | --- |
-| Linux / macOS | `sh ./install.sh` | `~/.local/bin/why` |
-| Windows PowerShell | `.\install.ps1` | `%LOCALAPPDATA%\Programs\why\why.exe` |
+### Manual install
 
-The scripts download an archive and check its SHA-256 sidecar before replacing the destination binary. No elevation or PATH edits. Add the destination directory to PATH yourself if necessary. Set `WHY_VERSION` to pin a release, or `WHY_INSTALL_DIR` to select an absolute directory you control. For manual verification, archive names and uninstall steps see [releases](docs/releasing.md). Checksums are not signatures.
+1. From [GitHub Releases](https://github.com/murtazabaanihali/why/releases), download the [archive for your OS and CPU](docs/releasing.md#before-tagging) and its matching `.sha256` file.
+2. [Verify the checksum](docs/releasing.md#verify-downloads-and-installers) before extracting. Checksums detect corruption, not a compromised release.
+3. Extract the archive and move `why` (Windows: `why.exe`) into a directory on PATH. Run `why --version` to verify.
+
+### Build from source
+
+With [stable Rust](https://rustup.rs/), install directly from GitHub, even before the first release:
+
+```sh
+cargo install --locked --git https://github.com/murtazabaanihali/why
+```
+
+Already have a checkout? Run `./install.sh --source` on Linux/macOS, `.\install.ps1 -Source` on Windows, or run Cargo yourself:
+
+```sh
+cargo install --locked --path .
+```
+
+Cargo installs into its bin directory (normally `~/.cargo/bin`). Remove it with `cargo uninstall why`. To try it without installing, run `cargo run --locked -- node` or `cargo run --locked` for the TUI.
 
 ## CLI
 
