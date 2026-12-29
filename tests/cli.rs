@@ -58,6 +58,9 @@ impl Lab {
         assert!(!self.root().join("CALLED").exists());
         o
     }
+    fn text(&self, dirs: &[&str], args: &[&str], code: i32) -> String {
+        String::from_utf8(self.run(dirs, args, code).stdout).unwrap()
+    }
     fn json(&self, dirs: &[&str], args: &[&str], code: i32) -> Value {
         let mut options = args.to_vec();
         options.push("--json");
@@ -65,6 +68,94 @@ impl Lab {
         serde_json::from_slice(if code == 2 { &o.stderr } else { &o.stdout }).unwrap()
     }
 }
+#[test]
+fn concise_lookup_keeps_the_trace_opt_in() {
+    let l = Lab::new();
+    let node = l.tool("bin/node");
+    let dirs = &["missing", "bin", "bin"];
+    let text = l.text(dirs, &["node"], 0);
+    let first = text.lines().next().unwrap();
+    let relative = node.strip_prefix(l.root()).unwrap().to_str().unwrap();
+    assert!(
+        first.contains("node → ") && first.ends_with(relative),
+        "{text}"
+    );
+    assert!(text.contains("No competing executable found on PATH."));
+    // A symlink in the temp directory itself can add a resolved target.
+    assert_eq!(
+        text.lines()
+            .filter(|line| !line.contains("resolves to"))
+            .count(),
+        2
+    );
+    let trace = l.text(dirs, &["--all", "node"], 0);
+    for detail in [
+        "Search order",
+        "directory missing",
+        "same directory as #02",
+        "shell",
+    ] {
+        assert!(trace.contains(detail), "{trace}");
+    }
+    assert!(!trace.contains("NAME"));
+    let missing = l.text(dirs, &["python"], 1);
+    assert!(missing.contains("python on PATH"));
+    assert!(missing.contains("virtual environment"));
+    assert!(!missing.contains("warnings"));
+    let builtin = l.text(dirs, &["cd"], 1);
+    assert!(builtin.contains("SHELL"));
+    assert!(!builtin.contains("NAME"));
+}
+
+#[test]
+fn doctor_groups_issues_but_counts_affected_entries_once() {
+    let l = Lab::new();
+    l.tool("bin/git");
+    let dirs = &["bin", "bin", "missing", "missing"];
+    let text = l.text(dirs, &["doctor", "--check"], 1);
+    for summary in [
+        "3 entries need attention",
+        "2 duplicate entries",
+        "2 missing directories",
+        "1 development tool detected",
+        "why doctor --all",
+    ] {
+        assert!(text.contains(summary), "{text}");
+    }
+    assert!(!text.contains(l.root().to_str().unwrap()));
+    assert!(!text.contains("NVM_BIN"));
+    let trace = l.text(dirs, &["doctor", "--all"], 0);
+    for detail in [
+        "same directory as #01",
+        "directory missing",
+        "Full inventory",
+        "git",
+        "NVM_BIN",
+    ] {
+        assert!(trace.contains(detail), "{trace}");
+    }
+}
+
+#[test]
+fn compact_conflicts_show_paths_not_rank_numbers() {
+    let l = Lab::new();
+    let first = l.tool("first/git");
+    let second = l.tool("second/git");
+    for command in ["git", "doctor"] {
+        let text = l.text(&["first", "second"], &[command], 0);
+        assert!(text.contains("PATH lists this directory before the alternatives."));
+        assert!(text.contains("alternative"));
+        assert!(
+            text.find(first.strip_prefix(l.root()).unwrap().to_str().unwrap())
+                .unwrap()
+                < text
+                    .find(second.strip_prefix(l.root()).unwrap().to_str().unwrap())
+                    .unwrap()
+        );
+        assert!(!text.contains('#'));
+    }
+}
+
 #[test]
 fn priority_version_mismatch_and_remediation() {
     let l = Lab::new();
@@ -83,6 +174,14 @@ fn priority_version_mismatch_and_remediation() {
     assert_eq!(c[1]["version"], "22.6.0");
     assert_eq!(v["findings"][0]["kind"], "mismatch");
     assert!(v["findings"][0]["fix"].as_str().unwrap().contains("#03"));
+    for command in ["node", "doctor"] {
+        let text = l.text(&[old, old, new], &[command], 0);
+        assert!(text.contains("CONFLICT"), "{text}");
+        assert!(text.contains("22.6.0 looks compatible"));
+        assert!(!text.contains("#03"));
+    }
+    let trace = l.text(&[old, old, new], &["node", "--all"], 0);
+    assert!(trace.contains("PATH #03 looks compatible"));
     l.run(&[old, new], &["doctor", "--check"], 1);
     l.run(&[new], &["doctor", "--check"], 0);
     assert!(!l.root().join("store").exists());
@@ -215,6 +314,9 @@ fn explicit_paths_bypass_priority() {
     let l = Lab::new();
     l.tool("bin/tool");
     l.tool("alt/tool");
+    let text = l.text(&["bin"], &["./alt/tool"], 0);
+    assert!(text.contains("PATH was not searched"));
+    assert!(!text.contains("No competing"));
     let v = l.json(&["bin"], &["./alt/tool"], 0);
     let c = &v["tools"]["./alt/tool"]["candidates"];
     assert_eq!(c[0]["rank"], 0);
@@ -231,6 +333,10 @@ fn conflicting_pins_do_not_claim_a_shim_version() {
     let hit = &v["tools"]["node"]["candidates"][0];
     assert_eq!(hit["manager"], "asdf");
     assert!(hit.get("version").is_none());
+    let text = l.text(&[".asdf/shims"], &["node"], 0);
+    assert!(text.contains("asdf (inferred from path)"));
+    assert!(text.contains("Unknown from the path"));
+    assert!(text.contains("not verified"));
     l.file(".node-version", "22.12");
     l.run(&[".asdf/shims"], &["doctor", "--check"], 0);
 }
@@ -247,6 +353,21 @@ fn batch_mode_and_completions() {
 }
 #[cfg(unix)]
 #[test]
+fn python_target_is_separate_from_the_selected_path_and_version_hint() {
+    let l = Lab::new();
+    let exe = l.tool("bin/python3.14");
+    std::os::unix::fs::symlink(exe, l.root().join("bin/python")).unwrap();
+    let text = l.text(&["bin"], &["python"], 0);
+    assert!(text.lines().next().unwrap().ends_with("bin/python"));
+    assert!(
+        text.lines()
+            .any(|s| s.contains("resolves to") && s.ends_with("bin/python3.14"))
+    );
+    assert!(text.contains("3.14 (inferred from path)"));
+}
+
+#[cfg(unix)]
+#[test]
 fn rejects_non_executables_and_follows_links_without_running_them() {
     use std::os::unix::fs::symlink;
     let l = Lab::new();
@@ -261,6 +382,13 @@ fn rejects_non_executables_and_follows_links_without_running_them() {
     assert_eq!(c[0]["state"], "not_executable");
     assert_eq!(c[1]["state"], "selected");
     assert_eq!(c[2]["state"], "same_target");
+    let text = l.text(&["one", "three", "two"], &["demo"], 0);
+    assert!(text.contains("resolves to"));
+    assert!(text.contains("No competing executable"));
+    assert!(text.contains("not executable"));
+    assert!(!text.contains("alternative"));
+    let trace = l.text(&["one", "three", "two"], &["demo", "--all"], 0);
+    assert!(trace.contains("same target"));
     let v = l.json(&["one"], &["missing"], 1);
     assert_eq!(
         v["tools"]["missing"]["candidates"][0]["state"],
@@ -278,6 +406,8 @@ fn sanitizes_hostile_filenames_in_human_output() {
     let l = Lab::new();
     l.tool("bin/bad\x1b[31m\n");
     l.run(&["bin"], &["bad\x1b[31m\n"], 0);
+    let trace = l.text(&["bin"], &["bad\x1b[31m\n", "--all"], 0);
+    assert!(!trace.contains("type -a"));
     l.run(&["bin"], &["doctor", "--all"], 0);
 }
 #[cfg(windows)]
@@ -292,6 +422,9 @@ fn windows_matches_extension_and_directory_order() {
     assert!(c[0]["path"].as_str().unwrap().ends_with(".exe"));
     assert_eq!(c[1]["rank"], 1);
     assert_eq!(c[2]["rank"], 2);
+    let text = l.text(&["one", "two"], &["TEST"], 0);
+    assert!(text.contains("PATHEXT"));
+    assert_eq!(text.matches("  alternative ").count(), 2);
     l.run(&["one"], &["Test.CMD"], 0);
 }
 

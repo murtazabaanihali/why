@@ -8,9 +8,13 @@
 - **Windows:** use PATH directory order, then the order of supported `PATHEXT` entries in each directory. Recognized explicit extensions are probed directly. Extensions are case-folded, deduplicated and limited to `.` plus ASCII alphanumerics; default `.COM;.EXE;.BAT;.CMD` if none are usable. Bare names are normalized to ASCII lowercase, and inventory names omit the extension. Empty directories are skipped. This is an external PATH model, not `cmd.exe`'s implicit current-directory search, PowerShell script/alias policy, App Paths, or a simulation of `CreateProcess`. Case-sensitive Windows directories and non-ASCII case folding may differ.
 - **All systems:** eligible means discoverable, not guaranteed to run. The first eligible candidate is `selected`. A different later file is `shadowed`. Symlink targets are resolved through the OS, not followed by launching a program. A broken link may show its immediate, unresolved target. A loop or access error may be `inaccessible`. Directory links and normalization can also change a displayed target. No shell state is imported.
 
-`why NAME --all` shows the whole search order. Human paths inside the local home directory are abbreviated with `~`. JSON retains the paths. [Project and manager evidence](evidence.md) is separate from selection; no pin can change which file wins.
+The default human report starts with the selected path or `NOT FOUND`. It shows resolved targets, labels inferred versions and sources, and lists competing executables without counting links to the winner as alternatives. Rejected files, project conflicts and relevant shell warnings remain visible. An explicit path does not imply that other PATH locations were checked.
+
+`why NAME --all` adds numbered candidates (including same-target matches), the whole PATH search order and shell guidance for name lookups. Human paths inside the local home directory are abbreviated with `~`. JSON retains the paths. [Project and manager evidence](evidence.md) is separate from selection; no pin can change which file wins.
 
 ## Doctor and inventories
+
+The default human `doctor` report groups PATH issues by type, shows actionable findings and counts detected tools. The headline counts affected entries once; an entry can appear in several issue groups. `why doctor --all` shows individual entries, fixes, activation markers and the full tool list. The concise presentation does not filter JSON or change `--check`.
 
 `doctor` checks PATH entries and probes common runtimes, package managers, compilers, shells, VCS, cloud and build tools plus recognized pinned names. Missing optional tools aren't failures. `doctor --all`, snapshots and interactive mode also enumerate readable PATH directories, retaining eligible custom commands. Rejected candidates are kept for individually probed names, not for every arbitrary non-executable file in a directory. A diagnostic lookup can therefore find more detail than a saved inventory.
 

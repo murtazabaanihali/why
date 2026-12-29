@@ -86,11 +86,25 @@ The scripts download an archive and check its SHA-256 sidecar before replacing t
 | What can I share? | `why doctor --share --json` |
 | Can I browse interactively? | `why` |
 
-| One command | Environment health |
-| :---: | :---: |
-| [![CLI explaining Node resolution](assets/explain.png)](assets/explain.png) | [![Doctor diagnosing duplicate and missing PATH entries](assets/doctor.png)](assets/doctor.png) |
+A lookup starts with the selected file. For example, if `python` links to a versioned interpreter:
 
-*Captured from the running binary in a Linux pseudoterminal using isolated example directories and fixture executables. The terminal cells are rendered with JetBrains Mono. No output text was added to the captures.*
+```text
+  SELECTED     python → /usr/bin/python
+  resolves to  /usr/bin/python3.14
+  version      3.14 (inferred from path)
+  why          No competing executable found on PATH.
+```
+
+When another executable competes, `why` shows its path and explains which one wins. Use `why python --all` for numbered candidates, the directory search order and shell checks. For unrelated PATH issues, `why doctor` groups the warnings and counts detected tools:
+
+```text
+  PATH health  3 entries need attention
+  •            2 duplicate entries
+  •            1 missing directory
+
+  TOOLS        12 development tools detected
+  details      Run why doctor --all for PATH details and the full inventory.
+```
 
 `doctor` looks for duplicate, missing, relative, inaccessible and world-writable PATH directories, competing installations, rejected candidates, inconsistent activation, and conflicting or unmet project pins. The default targets common development tools; `--all` expands the inventory. `--check` on `doctor` or `diff` makes findings or changes exit with status 1. Missing external commands also return 1; errors return 2. See [JSON, statuses and storage](docs/reference.md).
 

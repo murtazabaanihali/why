@@ -3,10 +3,13 @@ use crate::{
     compare::Delta,
     diagnose::{self, Finding},
     evidence,
-    scan::{self, Hit, Report, State},
+    scan::{self, Hit, Issue, Report, Resolution, State},
     share::Summary,
 };
-use std::{collections::BTreeSet, fmt::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,20 +160,21 @@ fn hint(h: &Hit) -> String {
     }
     parts.join("  ·  ")
 }
+fn candidate(h: &Hit) -> String {
+    let mut line = compact(&h.path);
+    if let Some(t) = &h.target {
+        line += &format!(" → {}", compact(t));
+    }
+    let meta = hint(h);
+    if !meta.is_empty() {
+        line += &format!("  ·  {meta}");
+    }
+    line
+}
 fn result(h: Option<&Hit>) -> String {
     match h {
         None => "not found".into(),
-        Some(h) => {
-            let mut line = format!("{}  {}", rank(h.rank), compact(&h.path));
-            if let Some(t) = &h.target {
-                line += &format!(" → {}", compact(t));
-            }
-            let meta = hint(h);
-            if !meta.is_empty() {
-                line += &format!("  ·  {meta}");
-            }
-            line
-        }
+        Some(h) => format!("{}  {}", rank(h.rank), candidate(h)),
     }
 }
 fn entry(p: &mut Page, r: &Report, i: usize) {
@@ -191,181 +195,282 @@ fn entry(p: &mut Page, r: &Report, i: usize) {
         body,
     );
 }
+fn priority(winner: &Hit, res: &Resolution) -> &'static str {
+    if res
+        .candidates
+        .iter()
+        .any(|h| h.state == State::Shadowed && h.rank == winner.rank)
+    {
+        "PATHEXT gives this extension priority in the same directory."
+    } else if winner.rank == 0 {
+        "You specified a path, so PATH was not searched."
+    } else if res.shadows() > 0 {
+        "PATH lists this directory before the alternatives."
+    } else {
+        "No competing executable found on PATH."
+    }
+}
+
+fn alternatives(p: &mut Page, res: &Resolution) {
+    for h in res.candidates.iter().filter(|h| h.state == State::Shadowed) {
+        p.row(Gold, "alternative", candidate(h));
+    }
+}
+
+// Don't put arbitrary filenames in suggested shell commands.
+fn shell_tip(name: &str) -> String {
+    if name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return "Check your shell for aliases, functions and cached paths.".into();
+    }
+    diagnose::shell_tip().replace("NAME", name)
+}
+
+fn search(p: &mut Page, res: &Resolution) {
+    p.section(
+        Iris,
+        "SEARCH",
+        format!(
+            "{}   ·   {} shadowed",
+            plural(res.candidates.len(), "candidate", "candidates"),
+            res.shadows()
+        ),
+    );
+    for h in &res.candidates {
+        let tone = match h.state {
+            State::Selected => Mint,
+            State::SameTarget => Muted,
+            State::Shadowed => Gold,
+            _ => Coral,
+        };
+        p.row(
+            tone,
+            h.state.label(),
+            format!("{}  {}", rank(h.rank), compact(&h.path)),
+        );
+        if h.state != State::Selected {
+            if let Some(t) = &h.target {
+                p.row(Muted, "↳", compact(t));
+            }
+            if !hint(h).is_empty() {
+                p.row(Iris, "", hint(h));
+            }
+        }
+    }
+}
+
 pub fn explain(r: &Report, name: &str, all: bool, tui: bool) -> Page {
     let mut p = Page::default();
     let Some(res) = r.tools.get(name) else {
         return p;
     };
     let winner = res.winner();
-    if !tui {
-        title(
-            &mut p,
-            name,
-            if winner.is_some() {
-                "external command"
-            } else {
-                "not found"
-            }
-            .into(),
-        );
-    }
     if let Some(h) = winner {
-        p.section(Mint, "SELECTED", compact(&h.path));
+        let path = compact(&h.path);
+        let selected = if tui || h.rank == 0 {
+            path
+        } else {
+            format!("{name} → {path}")
+        };
+        p.section(Mint, "SELECTED", selected);
         if let Some(t) = &h.target {
             p.row(Iris, "resolves to", compact(t));
         }
-        if !hint(h).is_empty() {
-            p.row(Iris, "evidence", hint(h));
+        if let Some(v) = &h.version {
+            let source = h
+                .manager
+                .as_deref()
+                .map_or(String::new(), |m| format!(" · {m}"));
+            p.row(Iris, "version", format!("{v}{source} (inferred from path)"));
+        } else if let Some(manager) = &h.manager {
+            p.row(Iris, "source", format!("{manager} (inferred from path)"));
         }
         if h.version.is_none() && r.pins_for(name).next().is_some() {
             p.row(
                 Muted,
                 "version",
-                "Not established from paths. A shim may choose its runtime later.",
+                "Unknown from the path. A shim may choose the runtime later.",
             );
         }
-        p.row(
-            Muted,
-            "why",
-            if h.rank == 0 {
-                "Explicit path bypasses PATH.".into()
-            } else {
-                format!(
-                    "First runnable match at {} of {}.",
-                    rank(h.rank),
-                    plural(r.path.len(), "PATH entry", "PATH entries")
-                )
-            },
-        );
+        p.row(Muted, "why", priority(h, res));
+        if !all {
+            alternatives(&mut p, res);
+        }
     } else {
-        p.section(Coral, "NOT FOUND", name);
+        let subject = if scan::explicit(name) {
+            compact(name)
+        } else {
+            format!("{name} on PATH")
+        };
+        p.section(Coral, "NOT FOUND", subject);
+    }
+    if !scan::explicit(name) {
+        if r.path.is_empty() {
+            p.row(
+                Coral,
+                "PATH",
+                if r.path_set {
+                    "No directories to search."
+                } else {
+                    "PATH is not set."
+                },
+            );
+        } else if !all
+            && r.path
+                .iter()
+                .any(|d| d.issues.contains(&Issue::Inaccessible))
+        {
+            p.row(
+                Gold,
+                "incomplete",
+                "Some PATH directories could not be checked.",
+            );
+        }
     }
     for pin in r.pins_for(name) {
-        let (tone, label) = match winner
+        let (tone, label, status) = match winner
             .and_then(|h| h.version.as_ref())
             .and_then(|v| evidence::matches(&pin.wanted, v))
         {
-            Some(true) => (Mint, "compatible hint"),
-            Some(false) => (Coral, "possible mismatch"),
-            None => (Gold, "not verified"),
+            Some(true) => (Mint, "PROJECT", "looks compatible"),
+            Some(false) => (Coral, "CONFLICT", "does not match the inferred version"),
+            None => (Gold, "PROJECT", "not verified"),
         };
         p.section(
             tone,
-            "PROJECT",
-            format!("{}  →  {}   ·   {label}", pin.source, pin.wanted),
+            label,
+            format!("{} requests {} · {status}", pin.source, pin.wanted),
         );
     }
-    if res.candidates.len() > 1 || (winner.is_none() && !res.candidates.is_empty()) {
-        p.section(
-            Iris,
-            "SEARCH",
-            format!(
-                "{}   ·   {} shadowed",
-                plural(res.candidates.len(), "candidate", "candidates"),
-                res.shadows()
-            ),
-        );
-        for h in &res.candidates {
-            let tone = match h.state {
-                State::Selected => Mint,
-                State::SameTarget => Muted,
-                State::Shadowed => Gold,
-                _ => Coral,
-            };
-            p.row(
-                tone,
-                h.state.label(),
-                format!("{}  {}", rank(h.rank), compact(&h.path)),
-            );
-            if h.state != State::Selected {
-                if let Some(t) = &h.target {
-                    p.row(Muted, "↳", compact(t));
-                }
-                if !hint(h).is_empty() {
-                    p.row(Iris, "", hint(h));
-                }
-            }
-        }
+    if all && !res.candidates.is_empty() {
+        search(&mut p, res);
     }
     let mut fs = Vec::new();
     diagnose::reasons(r, name, res, true, &mut fs);
     let is_shell = fs.iter().any(|f| f.kind == "shell");
-    for f in fs {
+    for f in &fs {
         if f.kind == "shadowed" && r.mismatched(name, res) {
             continue;
         }
-        p.section(
-            if matches!(f.kind, "mismatch" | "conflicting_pins") {
-                Coral
-            } else {
-                Gold
-            },
-            "DIAGNOSIS",
-            f.explanation,
-        );
-        p.row(Mint, "next", f.fix);
+        // The short selection and project rows already explain these findings.
+        let summarized = matches!(f.kind, "shadowed" | "mismatch" | "missing");
+        if all || !summarized {
+            let (tone, label) = finding_label(f);
+            p.section(tone, label, &f.explanation);
+        }
+        p.row(Mint, "next", advice(r, f, all));
     }
-    if !scan::explicit(name) {
-        if all {
-            p.section(
-                Iris,
-                "PATH",
-                "Search order · duplicate directories probed once",
-            );
-            for i in 0..r.path.len() {
-                entry(&mut p, r, i);
-            }
-        } else if r.path_problems() > 0 {
-            p.section(
-                Gold,
-                "PATH",
-                format!(
-                    "{}   ·   {}",
-                    plural(r.path_problems(), "warning", "warnings"),
-                    if tui {
-                        "press 2 for Doctor"
-                    } else {
-                        "run why doctor for details"
-                    }
-                ),
-            );
+    if all && !scan::explicit(name) {
+        p.section(
+            Iris,
+            "PATH",
+            "Search order · duplicate directories probed once",
+        );
+        for i in 0..r.path.len() {
+            entry(&mut p, r, i);
         }
         if !tui && !is_shell {
-            p.section(Muted, "shell", diagnose::shell_tip());
+            p.section(Muted, "shell", shell_tip(name));
         }
     }
     p
 }
+
+fn finding_label(f: &Finding<'_>) -> (Tone, &'static str) {
+    match f.kind {
+        "mismatch" | "conflicting_pins" => (Coral, "CONFLICT"),
+        "missing_pin" | "missing" => (Coral, "MISSING"),
+        "shadowed" => (Gold, "CONFLICT"),
+        "skipped" => (Gold, "SKIPPED"),
+        "shell" => (Gold, "SHELL"),
+        _ => (Gold, "CHECK"),
+    }
+}
+
+// Short reports don't show PATH ranks, so avoid advice that relies on them.
+fn advice(r: &Report, f: &Finding<'_>, all: bool) -> String {
+    match f.kind {
+        "shell" => shell_tip(f.command),
+        "shadowed" if !all => "To use an alternative, specify its full path.".into(),
+        "mismatch" if !all => {
+            match r
+                .tools
+                .get(f.command)
+                .and_then(|res| diagnose::compatible_alternative(r, f.command, res))
+                .and_then(|h| h.version.as_deref())
+            {
+                Some(v) => format!("{v} looks compatible. Activate that toolchain and recheck."),
+                None => f.fix.clone(),
+            }
+        }
+        _ => f.fix.clone(),
+    }
+}
+
+fn path_summary(p: &mut Page, r: &Report) {
+    let mut counts = BTreeMap::new();
+    for issue in r.path.iter().flat_map(|d| &d.issues) {
+        let labels = match issue {
+            Issue::Duplicate(_) => ("duplicate entry", "duplicate entries"),
+            Issue::Missing => ("missing directory", "missing directories"),
+            Issue::Empty => ("empty entry", "empty entries"),
+            Issue::Relative => ("relative entry", "relative entries"),
+            Issue::NotDirectory => ("non-directory entry", "non-directory entries"),
+            Issue::Inaccessible => ("inaccessible directory", "inaccessible directories"),
+            Issue::WorldWritable => ("world-writable directory", "world-writable directories"),
+            Issue::Unreadable => ("incomplete scan", "incomplete scans"),
+        };
+        *counts.entry(labels).or_default() += 1;
+    }
+    for ((one, many), n) in counts {
+        p.row(Gold, "•", plural(n, one, many));
+    }
+}
+
 pub fn doctor(r: &Report, fs: &[Finding<'_>], all: bool) -> Page {
     let mut p = Page::default();
-    title(
-        &mut p,
-        "doctor",
-        format!(
-            "{} {}   ·   {} commands   ·   {} PATH entries",
-            r.os,
-            r.arch,
-            r.count(),
-            r.path.len()
-        ),
-    );
+    if all {
+        title(
+            &mut p,
+            "doctor",
+            format!(
+                "{} {}   ·   {} commands   ·   {} PATH entries",
+                r.os,
+                r.arch,
+                r.count(),
+                r.path.len()
+            ),
+        );
+    }
+    let problems = r.path_problems();
     if r.path.is_empty() {
         p.section(
             Coral,
             "NO PATH",
             "Set PATH to the trusted executable directories for this environment.",
         );
-    } else if all || r.path_problems() > 0 {
+    } else if !all {
+        p.section(
+            if problems == 0 { Mint } else { Gold },
+            "PATH health",
+            if problems == 0 {
+                "No issues found.".into()
+            } else {
+                plural(problems, "entry needs attention", "entries need attention")
+            },
+        );
+        path_summary(&mut p, r);
+    } else {
         p.section(
             Iris,
             "PATH",
-            format!("{} entries need attention", r.path_problems()),
+            plural(problems, "entry needs attention", "entries need attention"),
         );
         let mut shown = BTreeSet::new();
         for (i, d) in r.path.iter().enumerate() {
-            if !all && d.issues.is_empty() {
-                continue;
-            }
             entry(&mut p, r, i);
             for issue in &d.issues {
                 if shown.insert(issue.fix()) {
@@ -374,7 +479,7 @@ pub fn doctor(r: &Report, fs: &[Finding<'_>], all: bool) -> Page {
             }
         }
     }
-    if !r.markers.is_empty() {
+    if all && !r.markers.is_empty() {
         p.section(Iris, "MARKERS", r.markers.join("  ·  "));
     }
     if !r.pins.is_empty() {
@@ -388,49 +493,62 @@ pub fn doctor(r: &Report, fs: &[Finding<'_>], all: bool) -> Page {
         }
     }
     for f in fs {
-        if f.kind == "shadowed"
-            && r.tools
-                .get(f.command)
-                .is_some_and(|res| r.mismatched(f.command, res))
-        {
+        let res = r.tools.get(f.command);
+        if f.kind == "shadowed" && res.is_some_and(|res| r.mismatched(f.command, res)) {
             continue;
         }
-        p.section(
-            if matches!(f.kind, "mismatch" | "missing_pin" | "conflicting_pins") {
-                Coral
-            } else {
-                Gold
-            },
-            "CHECK",
-            format!("{}  ·  {}", f.command, f.explanation),
-        );
-        if let Some(res) = r.tools.get(f.command) {
-            for h in res
-                .candidates
-                .iter()
-                .filter(|h| matches!(h.state, State::Selected | State::Shadowed))
-            {
-                p.row(Muted, h.state.label(), result(Some(h)));
+        let (tone, label) = finding_label(f);
+        let explanation = match (all, f.kind, res) {
+            (false, "shadowed", Some(res)) => res
+                .winner()
+                .map_or(f.explanation.as_str(), |h| priority(h, res)),
+            (false, "mismatch", _) => "The inferred version differs from the project request.",
+            _ => &f.explanation,
+        };
+        p.section(tone, label, format!("{}  ·  {explanation}", f.command));
+        if let Some(res) = res
+            && (all || f.kind != "skipped")
+        {
+            if all {
+                for h in res
+                    .candidates
+                    .iter()
+                    .filter(|h| matches!(h.state, State::Selected | State::Shadowed))
+                {
+                    p.row(Muted, h.state.label(), result(Some(h)));
+                }
+            } else if let Some(h) = res.winner() {
+                p.row(Mint, "selected", candidate(h));
+                alternatives(&mut p, res);
             }
         }
-        p.row(Mint, "next", &f.fix);
+        p.row(Mint, "next", advice(r, f, all));
     }
-    if fs.is_empty() && r.path_problems() == 0 {
+    if all && fs.is_empty() && problems == 0 {
         p.section(
             Mint,
             "CLEAR",
             "No conflicts detected in the checks performed.",
         );
     }
-    p.section(
-        Iris,
-        "TOOLS",
-        if all {
-            "Full inventory"
-        } else {
-            "Development tools · use --all for the full inventory"
-        },
-    );
+    if !all {
+        p.section(
+            Iris,
+            "TOOLS",
+            plural(
+                r.count(),
+                "development tool detected",
+                "development tools detected",
+            ),
+        );
+        p.row(
+            Muted,
+            "details",
+            "Run why doctor --all for PATH details and the full inventory.",
+        );
+        return p;
+    }
+    p.section(Iris, "TOOLS", "Full inventory");
     for (name, res) in &r.tools {
         if let Some(h) = res.winner() {
             p.row(
